@@ -468,7 +468,8 @@ TRACK_ROUTES = [
     ("dice", lambda u, h: "dice.fm" in h and "/event/" in u),
     ("watcher", lambda u, h: any(x in h for x in (
         "ticketmaster.co.il", "kupat.co.il", "tickchak.co.il", "barby.co.il",
-        "hakuapp.com", "haku.ly", "houstonmarathon.com", "prekindle.com"))),
+        "hakuapp.com", "haku.ly", "houstonmarathon.com", "prekindle.com",
+        "tickets.lincolncenter.org"))),
     # Boletos Express: the stock tracker (left per section, "under N" alert);
     # watch=true also adds the per-seat drop watcher.
     ("boletos", lambda u, h: "boletosexpress.com" in h),
@@ -502,7 +503,8 @@ def classify_link(text):
             return route, s
     return None, (f"Kartis doesn't track {host or 'that site'} yet. Supported: DICE, Tixr, Posh, "
                   "Leap, Shotgun, Eventim US, Marquee, Frontgate, Universe, LIV, "
-                  "Ticketmaster IL, kupat, tickchak, barby, Prekindle, Boletos Express.")
+                  "Ticketmaster IL, kupat, tickchak, barby, Prekindle, Boletos Express, "
+                  "Lincoln Center (tickets.lincolncenter.org).")
 
 
 # --------------------------------------------------------------- summary ---

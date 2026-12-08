@@ -25,6 +25,7 @@ import dice
 import discord_bot
 import haku
 import kupat
+import lincoln
 import tickchak
 import ticketmaster
 import tm_discover
@@ -35,7 +36,7 @@ db.init()
 SOURCES = {"ticketmaster": ticketmaster, "kupat": kupat, "tickchak": tickchak,
            "barby": barby, "dice": dice, "haku": haku,
            "tmdiscover": tm_discover, "prekindle": prekindle,
-           "boletos": boletos}
+           "boletos": boletos, "lincoln": lincoln}
 
 
 def detect_source(url):
@@ -46,6 +47,8 @@ def detect_source(url):
         return "prekindle", prekindle
     if "boletosexpress.com" in s:
         return "boletos", boletos
+    if "lincolncenter.org" in s:
+        return "lincoln", lincoln
     if "dice.fm" in s or re.fullmatch(r"\s*[a-f0-9]{24}\s*", s or ""):
         return "dice", dice
     # haku race registration (Houston Marathon) — platform hosts, the

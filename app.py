@@ -35,6 +35,7 @@ import kupat_credits
 import kupat_events
 import prekindle
 import boletos
+import lincoln
 import dice
 import dice_autolink
 import dice_follow
@@ -87,6 +88,7 @@ WATCHER_SOURCES = {
     "tmdiscover": tm_discover,
     "prekindle": prekindle,
     "boletos": boletos,
+    "lincoln": lincoln,
 }
 
 
@@ -104,6 +106,8 @@ def _detect_source(url):
         return "prekindle", prekindle
     if "boletosexpress.com" in s:
         return "boletos", boletos
+    if "lincolncenter.org" in s:
+        return "lincoln", lincoln
     if "dice.fm" in s:
         return "dice", dice
     # haku race registration (Houston Marathon): the platform's own hosts
@@ -8211,7 +8215,7 @@ def _watcher_meta(w):
                 lm = (json.loads(p.read_text(encoding="utf-8")) or {}).get("meta") or {}
         except Exception:
             lm = None
-    if lm is None and src_name != "kupat":
+    if lm is None and src_name not in ("kupat", "lincoln"):  # both live lookups launch a browser
         try:
             lm = (src.get_labels(w["event_code"], w["perf_code"], lang="iw") or {}).get("meta") or {}
         except Exception:

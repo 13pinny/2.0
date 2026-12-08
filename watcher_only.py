@@ -34,6 +34,7 @@ import discord_bot
 import filters as watcher_filters
 import haku
 import kupat
+import lincoln
 import notify
 import tickchak
 import ticketmaster
@@ -47,7 +48,7 @@ db.init()
 SOURCES = {"ticketmaster": ticketmaster, "kupat": kupat, "tickchak": tickchak,
            "barby": barby, "dice": dice, "haku": haku,
            "tmdiscover": tm_discover, "prekindle": prekindle,
-           "boletos": boletos}
+           "boletos": boletos, "lincoln": lincoln}
 
 import os
 INTERVAL = int(os.getenv("TM_CHECK_INTERVAL_SECONDS") or 60)
