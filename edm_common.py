@@ -80,11 +80,13 @@ class EdmEventsError(RuntimeError):
     or redesigned page has to read as an error, not as 'sold out'."""
 
 
-def fetch_text(url, headers=None, timeout=REQUEST_TIMEOUT):
-    """GET → decoded text. Raises EdmEventsError on any network/HTTP problem."""
+def fetch_text(url, headers=None, timeout=REQUEST_TIMEOUT, opener=None):
+    """GET → decoded text. Raises EdmEventsError on any network/HTTP problem.
+    `opener` (a urllib OpenerDirector, e.g. one with a ProxyHandler) replaces
+    the default urlopen."""
     req = urllib.request.Request(url, headers=headers or BROWSER_HEADERS)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with (opener.open if opener else urllib.request.urlopen)(req, timeout=timeout) as resp:
             raw = resp.read()
             if resp.headers.get("Content-Encoding") == "gzip":
                 raw = gzip.decompress(raw)
@@ -97,8 +99,8 @@ def fetch_text(url, headers=None, timeout=REQUEST_TIMEOUT):
     return raw.decode("utf-8", errors="replace")
 
 
-def fetch_json(url, headers=None, timeout=REQUEST_TIMEOUT):
-    txt = fetch_text(url, headers=headers, timeout=timeout)
+def fetch_json(url, headers=None, timeout=REQUEST_TIMEOUT, opener=None):
+    txt = fetch_text(url, headers=headers, timeout=timeout, opener=opener)
     try:
         return json.loads(txt)
     except ValueError as e:

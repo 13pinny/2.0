@@ -47,6 +47,17 @@ Storefronts
   promoter tidied up) stays tracked — a restock is exactly what we'd miss.
   Remove it by hand on /frontgate.
 
+Blocked server (2026-12-14)
+- From the VPS, Frontgate started refusing requests that load fine from
+  other IPs (its Varnish/Fastly edge answers a plain Python UA with 403
+  everywhere, and evidently the Hetzner range too). Every call goes
+  through _get(): direct first; on a block-looking failure (403 / 429 /
+  503 / a challenge page where JSON was expected) it retries through
+  KARTIS_FRONTGATE_PROXY, defaulting to the DICE residential proxy
+  (KARTIS_DICE_PROXY; "off" disables), and goes straight to the proxy
+  for BLOCK_BACKOFF_SECONDS (600) afterwards. With no proxy configured
+  the original error stands, so /events still shows it as blocked.
+
     python frontgate_events.py "<event URL | section info URL | sub/hubId>"  [--json]
     python frontgate_events.py --storefront <storefront URL>   (list its events)
 """
@@ -56,6 +67,7 @@ import os
 import re
 import sys
 import time
+import urllib.request
 from datetime import datetime
 
 import db
@@ -69,6 +81,42 @@ CACHE_PATH = os.path.join(CACHE_DIR, "frontgate_events.json")
 # Event metadata (name / venue / date) barely changes; re-read the page
 # this often. The section endpoint is fetched every tick regardless.
 META_TTL_SECONDS = int(os.getenv("KARTIS_FRONTGATE_META_TTL_SECONDS") or 6 * 3600)
+
+_PROXY_ENV = os.environ.get("KARTIS_FRONTGATE_PROXY", "").strip()
+PROXY = ("" if _PROXY_ENV.lower() in ("off", "0", "none", "direct")
+         else _PROXY_ENV or os.environ.get("KARTIS_DICE_PROXY", "").strip())
+BLOCK_BACKOFF_SECONDS = int(os.getenv("KARTIS_FRONTGATE_BLOCK_BACKOFF_SECONDS") or 600)
+_BLOCK_ERR_RE = re.compile(r"HTTP (?:403|429|503)|non-JSON|challenge", re.I)
+_blocked_until = 0.0
+_proxy_opener = None
+
+
+def _opener():
+    global _proxy_opener
+    if _proxy_opener is None:
+        _proxy_opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": PROXY, "https": PROXY}))
+    return _proxy_opener
+
+
+def _get(url, as_json=False, headers=None):
+    """GET through edm_common, falling back to the residential proxy when
+    the direct call looks blocked (see 'Blocked server' above)."""
+    global _blocked_until
+    fn = edm_common.fetch_json if as_json else edm_common.fetch_text
+    if PROXY and time.time() < _blocked_until:
+        return fn(url, headers=headers, opener=_opener())
+    try:
+        return fn(url, headers=headers)
+    except EdmEventsError as e:
+        if not PROXY or not _BLOCK_ERR_RE.search(str(e)):
+            raise
+        _blocked_until = time.time() + BLOCK_BACKOFF_SECONDS
+        try:
+            return fn(url, headers=headers, opener=_opener())
+        except EdmEventsError as e2:
+            raise EdmEventsError(f"{e} (via proxy: {e2})") from e2
+
 
 _HOST_RE = re.compile(r"(?:https?://)?([a-z0-9][a-z0-9-]*)\.frontgatetickets\.com"
                       r"(/[^\s?#]*)?", re.I)
@@ -206,7 +254,7 @@ def _resolve(event_key, cache):
     hub_id = tail if tail.isdigit() else entry.get("hub_id")
     if not tail.isdigit():
         try:
-            page = edm_common.fetch_text(f"{site_base(sub)}/event/{tail}")
+            page = _get(f"{site_base(sub)}/event/{tail}")
         except EdmEventsError:
             if hub_id:          # metadata refresh failed; the id still works
                 return sub, hub_id, entry
@@ -276,7 +324,7 @@ def fetch_event(event_key):
                    **{"X-Requested-With": "XMLHttpRequest",
                       "Sec-Fetch-Dest": "empty", "Sec-Fetch-Mode": "cors",
                       "Sec-Fetch-Site": "same-origin"})
-    data = edm_common.fetch_json(section_info_url(sub, hub_id), headers=headers)
+    data = _get(section_info_url(sub, hub_id), as_json=True, headers=headers)
     labels = meta.setdefault("labels", {})
     tiers = parse_sections(data, labels)
     cache[event_key] = meta
@@ -343,7 +391,7 @@ def fetch_storefront(sub):
     """(storefront name, [event slugs in page order]) for one storefront.
     Raises EdmEventsError when the page lists no events at all — a blocked
     or redesigned page must not read as 'the promoter has nothing on'."""
-    page = edm_common.fetch_text(site_base(sub) + "/")
+    page = _get(site_base(sub) + "/")
     slugs = []
     for slug in _EVENT_LINK_RE.findall(page):
         if slug not in slugs:
