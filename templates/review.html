@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+{% include "_pwa.html" %}
+<title>Kartis — Year review</title>
+<style>
+  :root {
+    --bg: #f7f8fa;
+    --bg-2: #ffffff;
+    --bg-3: #eef1f5;
+    --line: #e3e7ec;
+    --line-2: #d3dae1;
+    --text: #24292f;
+    --muted: #6e7681;
+    --accent: #0969da;
+    --accent-soft: #b6d3f5;
+    --green: #1a7f37;
+    --red: #d1242f;
+    --amber: #9a6700;
+    --grid: #eceff3;
+  }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI Variable Text", "Segoe UI", -apple-system, system-ui, Roboto, sans-serif; margin: 0; background: var(--bg); color: var(--text); }
+  header { padding: 16px 24px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; gap: 18px; flex-wrap: wrap; position: sticky; top: 0; background: var(--bg); z-index: 5; }
+  header .left { display: flex; align-items: baseline; gap: 24px; flex-wrap: wrap; }
+  header h1 { margin: 0; font-size: 14px; letter-spacing: 3px; font-weight: 700; text-transform: uppercase; }
+  header .meta { font-size: 11px; color: var(--muted); letter-spacing: 1px; }
+  main { padding: 18px 24px 60px; max-width: 1500px; }
+  h2 { font-size: 13px; letter-spacing: 2px; text-transform: uppercase; margin: 28px 0 10px; }
+  h2 .hint { font-size: 11px; letter-spacing: 0; text-transform: none; color: var(--muted); font-weight: 400; margin-left: 10px; }
+  .err { background: #fdecea; border: 1px solid var(--red); color: var(--red); padding: 8px 12px; margin-bottom: 14px; font-size: 12px; }
+  .picker { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 16px; }
+  .picker .presets { display: flex; gap: 6px; flex-wrap: wrap; }
+  input, select, button { font-family: inherit; font-size: 12px; padding: 7px 10px; background: var(--bg-2); color: var(--text); border: 1px solid var(--line-2); border-radius: 0; }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--accent); color: var(--accent); }
+  button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+  #q { min-width: 320px; flex: 1 1 320px; max-width: 520px; }
+  .sel-title { font-size: 20px; font-weight: 600; margin: 4px 0 14px; }
+  .sel-title .sub { font-size: 12px; color: var(--muted); font-weight: 400; margin-left: 8px; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); margin-bottom: 14px; }
+  .stat { background: var(--bg-2); padding: 12px 14px; }
+  .stat .label { font-size: 10px; color: var(--muted); letter-spacing: 2px; text-transform: uppercase; margin-bottom: 4px; }
+  .stat .value { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .stat .sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .pos { color: var(--green); }
+  .neg { color: var(--red); }
+  .insights { background: var(--bg-2); border: 1px solid var(--line); border-left: 3px solid var(--accent); padding: 10px 16px; margin-bottom: 8px; font-size: 13px; line-height: 1.7; }
+  .insights ul { margin: 0; padding-left: 18px; }
+  .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 22px; }
+  .card { background: var(--bg-2); border: 1px solid var(--line); padding: 12px 14px; position: relative; }
+  .card h3 { margin: 0 0 8px; font-size: 11px; letter-spacing: 1.5px; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+  .legend { display: flex; gap: 14px; font-size: 11px; color: var(--muted); margin-bottom: 6px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
+  svg { display: block; width: 100%; height: auto; overflow: visible; }
+  svg text { font-family: inherit; font-size: 10px; fill: var(--muted); }
+  svg .val { fill: var(--text); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+  table { border-collapse: collapse; width: 100%; background: var(--bg-2); border: 1px solid var(--line); font-size: 12px; }
+  th, td { padding: 7px 9px; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { background: var(--bg-3); font-size: 10px; letter-spacing: 1px; text-transform: uppercase; color: var(--muted); font-weight: 600; position: sticky; top: 0; }
+  th.sortable { cursor: pointer; user-select: none; }
+  th.sortable:hover { color: var(--accent); }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  tbody tr:hover { background: var(--bg-3); }
+  tr.click { cursor: pointer; }
+  tfoot td { font-weight: 600; background: var(--bg-3); }
+  .scroll { max-height: 560px; overflow: auto; border: 1px solid var(--line); }
+  .scroll table { border: 0; }
+  .muted { color: var(--muted); }
+  .est { color: var(--amber); }
+  .tip { position: fixed; pointer-events: none; background: #1f2328; color: #f6f8fa; font-size: 11.5px; line-height: 1.5; padding: 7px 10px; z-index: 100; display: none; max-width: 320px; box-shadow: 0 6px 18px rgba(0,0,0,0.25); }
+  .tip b { color: #fff; }
+  .empty { padding: 30px; text-align: center; color: var(--muted); background: var(--bg-2); border: 1px solid var(--line); }
+  @media (max-width: 720px) {
+    main { padding: 14px 16px 50px; }
+    header { padding: 12px 16px; }
+    .cols { grid-template-columns: 1fr; }
+  }
+  .bar { display: inline-block; height: 9px; background: var(--accent-soft); vertical-align: middle; }
+  .bar.neg { background: #f4c2c5; }
+  td.barcell { width: 140px; }
+  .note { font-size: 11px; color: var(--muted); margin: 6px 0 0; line-height: 1.5; }
+</style>
+</head>
+<body>
+{% include "_sidebar.html" %}
+<header>
+  <div class="left">
+    <h1>Kartis · Year review</h1>
+    <span class="meta" id="meta">loading…</span>
+  </div>
+</header>
+
+<main>
+  <div id="err" class="err" style="display:none"></div>
+  <div class="picker"><div class="presets" id="years"></div></div>
+
+  <div class="stats" id="stats"></div>
+  <div class="insights" id="insights" style="display:none"></div>
+
+  <h2>By market <span class="hint">where the ticket was bought, grouped</span></h2>
+  <div class="scroll"><table id="tMarket"></table></div>
+
+  <h2>By buying channel <span class="hint">a sale takes the channel its show was bought on (/purchases)</span></h2>
+  <div class="scroll"><table id="tChannel"></table></div>
+  <p class="note" id="linkNote"></p>
+
+  <h2>By selling platform <span class="hint">fee take = share of the sale price that didn't reach you</span></h2>
+  <div class="scroll"><table id="tPlatform"></table></div>
+
+  <h2>By month <span class="hint">month the sale happened</span></h2>
+  <div class="scroll"><table id="tMonth"></table></div>
+
+  <h2>By days out <span class="hint">days between sale and show</span></h2>
+  <div class="scroll"><table id="tBucket"></table></div>
+
+  <div class="cols">
+    <div><h2>Top shows</h2><div class="scroll"><table id="tTop"></table></div></div>
+    <div><h2>Shows that lost money</h2><div class="scroll"><table id="tLosers"></table></div></div>
+  </div>
+
+  <h2>Still holding <span class="hint">bought for upcoming shows, not sold yet (from /purchases)</span></h2>
+  <div class="scroll"><table id="tHold"></table></div>
+
+  <h2>Bought, show passed, no sale recorded <span class="hint">used, given away, sold somewhere not tracked, or a missed match</span></h2>
+  <div class="scroll"><table id="tUnacc"></table></div>
+
+  <h2>Which trackers led to a buy <span class="hint">shows on /events matched to purchases by night + name</span></h2>
+  <div class="scroll"><table id="tCov"></table></div>
+  <p class="note">Drop watchers (TM-IL, Kupat, Tickchak, Barby…) are deleted after their show, so past shows they watched count as "Not tracked" here. Recent and upcoming shows are accurate.</p>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const money = (x, d) => x == null ? '<span class="muted">—</span>'
+  : (x < 0 ? "-" : "") + "$" + Math.abs(x).toLocaleString(undefined, {maximumFractionDigits: d ?? (Math.abs(x) >= 100 ? 0 : 2), minimumFractionDigits: d ?? (Math.abs(x) >= 100 ? 0 : 2)});
+const pct = x => x == null ? '<span class="muted">—</span>' : `${x > 0 ? "+" : ""}${x.toFixed(0)}%`;
+const cls = x => x == null ? "" : x < 0 ? "neg" : x > 0 ? "pos" : "";
+const n = x => x == null ? '<span class="muted">—</span>' : x.toLocaleString();
+
+function table(el, cols, rows, foot) {
+  if (!rows.length) { el.innerHTML = '<tr><td class="muted">Nothing here.</td></tr>'; return; }
+  const head = "<thead><tr>" + cols.map(c => `<th class="${c.num ? "num" : ""}">${c.h}</th>`).join("") + "</tr></thead>";
+  const body = "<tbody>" + rows.map(r => "<tr>" + cols.map(c => {
+    const v = c.f(r);
+    return `<td class="${c.num ? "num " : ""}${c.cls ? c.cls(r) : ""}">${v}</td>`;
+  }).join("") + "</tr>").join("") + "</tbody>";
+  el.innerHTML = head + body;
+}
+
+function barCol(rows) {
+  const max = Math.max(1, ...rows.map(r => Math.abs(r.profit || 0)));
+  return {h: "", cls: () => "barcell", f: r => `<span class="bar ${r.profit < 0 ? "neg" : ""}" style="width:${Math.round(Math.abs(r.profit || 0) / max * 130)}px"></span>`};
+}
+
+const moneyCols = [
+  {h: "Tickets", num: true, f: r => n(r.qty)},
+  {h: "Paid out", num: true, f: r => money(r.payout)},
+  {h: "Cost", num: true, f: r => money(r.cost)},
+  {h: "Profit", num: true, f: r => money(r.profit), cls: r => cls(r.profit)},
+  {h: "ROI", num: true, f: r => pct(r.roi), cls: r => cls(r.roi)},
+  {h: "$/ticket", num: true, f: r => money(r.profit_per_ticket), cls: r => cls(r.profit_per_ticket)},
+  {h: "No cost", num: true, f: r => r.uncosted_qty ? `<span class="est">${r.uncosted_qty}</span>` : '<span class="muted">0</span>'},
+];
+const share = {h: "% of profit", num: true, f: r => r.profit_share == null ? '<span class="muted">—</span>' : r.profit_share.toFixed(0) + "%"};
+
+function showCols() {
+  return [
+    {h: "Show", f: r => esc(r.event_name)},
+    {h: "Date", f: r => esc(r.event_date_iso)},
+    {h: "Bought on", f: r => esc(r.channel)},
+    {h: "Sold", num: true, f: r => n(r.qty) + (r.bought_qty ? ` <span class="muted">/ ${r.bought_qty}</span>` : "")},
+    {h: "Profit", num: true, f: r => money(r.costed_profit), cls: r => cls(r.costed_profit)},
+    {h: "ROI", num: true, f: r => pct(r.roi), cls: r => cls(r.roi)},
+  ];
+}
+
+function render(p) {
+  const t = p.totals;
+  $("meta").textContent = (p.year || "All time") + " · " + t.events + " shows · as of " + p.today;
+  $("years").innerHTML = ["", ...p.years].map(y =>
+    `<button class="${(p.year || "") === y ? "on" : ""}" data-y="${y}">${y || "All time"}</button>`).join("");
+  $("years").querySelectorAll("button").forEach(b => b.onclick = () => load(b.dataset.y));
+
+  const ex = p.exposure;
+  const stats = [
+    ["Profit", money(t.profit), cls(t.profit), `${money(t.payout)} paid out`],
+    ["ROI", pct(t.roi), cls(t.roi), "costed tickets only"],
+    ["Tickets sold", n(t.qty), "", `${t.orders} orders`],
+    ["$ / ticket", money(t.profit_per_ticket), cls(t.profit_per_ticket), "costed profit"],
+    ["Never sold", money(-t.unsold_cost), t.unsold_cost ? "neg" : "", `${t.unsold_qty} tickets · net ${money(t.net_profit, 0)}`],
+    ["Still holding", money(ex.holding_cost), "", `${ex.holding_qty} tickets · ${money(ex.holding_7d_cost)} in ≤7 days`],
+    ["Fee take", t.fee_take == null ? "—" : t.fee_take.toFixed(1) + "%", "", "sale price not paid out"],
+  ];
+  $("stats").innerHTML = stats.map(([l, v, c, s]) =>
+    `<div class="stat"><div class="label">${l}</div><div class="value ${c}">${v}</div><div class="sub">${s}</div></div>`).join("");
+
+  if (p.insights.length) {
+    $("insights").style.display = "";
+    $("insights").innerHTML = "<ul>" + p.insights.map(i => `<li>${i}</li>`).join("") + "</ul>";
+  } else $("insights").style.display = "none";
+
+  table($("tMarket"), [{h: "Market", f: r => esc(r.market)}, ...moneyCols, share, barCol(p.by_market)], p.by_market);
+  table($("tChannel"), [{h: "Channel", f: r => esc(r.channel)}, {h: "Market", f: r => `<span class="muted">${esc(r.market)}</span>`}, ...moneyCols, share, barCol(p.by_channel)], p.by_channel);
+  $("linkNote").textContent = p.linked_share == null ? "" :
+    `${p.linked_share.toFixed(0)}% of payout traced to a purchase. "Not linked" = sales whose show has no purchase on /purchases (mostly sales from before the purchase log existed).`;
+  table($("tPlatform"), [{h: "Platform", f: r => esc(r.platform)}, ...moneyCols,
+    {h: "Fee take", num: true, f: r => r.fee_take == null ? "—" : r.fee_take.toFixed(1) + "%"}, share, barCol(p.by_platform)], p.by_platform);
+  table($("tMonth"), [{h: "Month", f: r => esc(r.month)}, ...moneyCols, barCol(p.by_month)], p.by_month);
+  table($("tBucket"), [{h: "Days out", f: r => esc(r.label)}, {h: "Share", num: true, f: r => (r.share ?? 0).toFixed(0) + "%"}, ...moneyCols, barCol(p.by_bucket)], p.by_bucket);
+  table($("tTop"), showCols(), p.top_events);
+  table($("tLosers"), showCols(), p.losers);
+  table($("tHold"), [
+    {h: "Show", f: r => esc(r.event_name)}, {h: "Date", f: r => esc(r.event_date_iso)},
+    {h: "In", num: true, f: r => r.days_until + "d", cls: r => r.days_until <= 7 ? "neg" : ""},
+    {h: "Bought on", f: r => esc(r.channel)},
+    {h: "Left", num: true, f: r => `${r.left} <span class="muted">/ ${r.bought_qty}</span>`},
+    {h: "Cost", num: true, f: r => money(r.cost)}], p.holdings);
+  table($("tUnacc"), [
+    {h: "Show", f: r => esc(r.event_name)}, {h: "Date", f: r => esc(r.event_date_iso)},
+    {h: "Bought on", f: r => esc(r.channel)},
+    {h: "No sale", num: true, f: r => `${r.left} <span class="muted">/ ${r.bought_qty}</span>`},
+    {h: "Cost", num: true, f: r => money(r.cost)}], p.unaccounted);
+  table($("tCov"), [
+    {h: "Tracker", f: r => esc(r.tracker)},
+    {h: "Shows tracked", num: true, f: r => r.tracker === "Not tracked" ? "—" : n(r.tracked)},
+    {h: "Shows bought", num: true, f: r => n(r.bought_shows)},
+    {h: "Hit rate", num: true, f: r => r.hit_rate == null ? "—" : r.hit_rate.toFixed(0) + "%"},
+    {h: "Tickets bought", num: true, f: r => n(r.bought_qty)},
+    {h: "Sold", num: true, f: r => n(r.sold_qty)},
+    {h: "Profit", num: true, f: r => money(r.profit), cls: r => cls(r.profit)}], p.coverage);
+  if (p.tracked_error) { $("err").style.display = ""; $("err").textContent = "Couldn't read /events trackers: " + p.tracked_error; }
+}
+
+async function load(year) {
+  const y = year ?? new URLSearchParams(location.search).get("year") ?? String(new Date().getFullYear());
+  history.replaceState(null, "", y ? `?year=${y}` : location.pathname);
+  $("meta").textContent = "loading…";
+  try {
+    const r = await fetch("/api/review" + (y ? `?year=${y}` : ""));
+    const p = await r.json();
+    if (!r.ok) throw new Error(p.error || r.status);
+    $("err").style.display = "none";
+    render(p);
+  } catch (e) {
+    $("err").style.display = ""; $("err").textContent = "Failed to load: " + e.message;
+  }
+}
+load();
+</script>
+</body>
+</html>

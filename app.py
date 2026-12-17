@@ -59,6 +59,7 @@ import scraper
 import series
 import tickchak
 import trends
+import review
 import tickchak_pdf
 import ticketmaster
 import tm_discover
@@ -3080,6 +3081,42 @@ def _trends_catalog(all_sales):
     return {"series": series_names, "events": events}
 
 
+@app.route("/review")
+def review_page():
+    return render_template("review.html")
+
+
+@app.route("/api/review")
+def api_review():
+    """The year in profit (see review.py): ?year=2026, or none for all time.
+    Sales are re-costed from /series blocks exactly as /api/trends does, and
+    purchases are read WITHOUT the /purchases clean-slate cutoff."""
+    from flask import request
+    year = (request.args.get("year") or "").strip() or None
+    if year and not re.match(r"^\d{4}$", year):
+        return jsonify({"error": "year must be YYYY"}), 400
+    sales = _build_combined_sales()
+    key_fn = series.sale_key_fn()
+    for name in sorted({r["series"] for r in db.series_purchases_all_any_series()}):
+        trends.recost_series(sales, series.build(name), key_fn)
+    purchases = _build_purchases(clean_slate=False)
+    show_of = _link_purchase_shows(purchases, sales)
+    tracked, tracked_error = [], None
+    try:
+        body = _EVENTS_CACHE.get("body")
+        tracked = body["events"] if body else _events_rows()[0]
+    except Exception as e:
+        traceback.print_exc()
+        tracked_error = f"{type(e).__name__}: {e}"
+    unsold = [{"event_date_iso": (u.get("event_date_iso") or "")[:10],
+               "qty": u.get("qty") or 0, "cost": u.get("cost") or 0}
+              for u in db.all_unsold()]
+    payload = review.build(sales, purchases, show_of, unsold=unsold, tracked=tracked,
+                           year=year, tokens=_show_tokens, same_show=_same_show)
+    payload["tracked_error"] = tracked_error
+    return jsonify(payload)
+
+
 @app.route("/api/series/purchase", methods=["POST"])
 def api_series_purchase_add():
     """Add a block by hand. Email intake uses db.series_purchase_insert directly."""
@@ -5182,7 +5219,7 @@ def _refund_matches(refunds, name, qty, total):
     return False
 
 
-def _build_purchases():
+def _build_purchases(clean_slate=True):
     hidden = db.all_hidden_keys()
     overrides = db.all_inv_overrides()
     rows = []
@@ -5419,6 +5456,9 @@ def _build_purchases():
         r["event_group"] = _row_group(groups, r["event_name"], r["event_date_iso"], r["venue"])
     _apply_group_displays(rows, _event_group_displays())
     # Clean slate from the start date; DICE keeps its whole history.
+    # /review passes clean_slate=False: a year's P&L needs every purchase.
+    if not clean_slate:
+        return rows
     start = db.purchases_start_date()
     rows = [r for r in rows
             if r["source"] == "dice" or (r["purchased_on"] or "") >= start]
