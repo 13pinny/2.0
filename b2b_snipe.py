@@ -64,6 +64,10 @@ SET_HOURS = "snipe_active_hours"
 SET_MARKET = "snipe_market_enabled"
 SET_MARKET_MINUTES = "snipe_market_minutes"
 SET_MARKET_PROFIT = "snipe_market_min_profit"
+SET_MARKET_OK = "snipe_market_ok_at"        # last scan that read most books
+SET_HEALTH = "snipe_health_state"
+RELAY_SILENT_MINUTES = 30    # one full laptop pass can take several minutes
+HEALTH_GRACE_MINUTES = 15    # a problem must last this long before it pings
 MARKET_CHANNEL = "snipe-market-arb"
 MARKET_PAUSE_SECONDS = float(os.environ.get("KARTIS_SNIPE_MARKET_PAUSE", "0.4"))
 DEFAULT_INTERVAL = int(os.environ.get("KARTIS_SNIPE_INTERVAL_SECONDS", "60"))
@@ -1091,6 +1095,8 @@ def run_market_scan(force=False, slugs=None):
                 removed += 1
         market_run.update(at=_iso(), events=len(todo), read=read, with_offers=with_offers,
                           added=added, removed=removed, pinged=pinged, errors=errors)
+        if read and read >= errors:
+            db.setting_set(SET_MARKET_OK, _iso(), _iso())
         print(f"[snipe-market] {read}/{len(todo)} books, {with_offers} with offers, "
               f"+{added} -{removed}, {pinged} pinged, {errors} errors", flush=True)
     except Exception as e:
@@ -1115,6 +1121,90 @@ def _relay_health():
            and (not r["fetched_at"] or r["error_at"] > r["fetched_at"])]
     return {"ok": ok, "failing": len(bad),
             "last_error": max(bad, key=lambda r: r["error_at"])["error"][:160] if bad else None}
+
+
+HEALTH_NAME = {"scan": "CrowdVolt offer scan", "relay": "Relay laptop (Automatiq + TickPick)",
+               "automatiq": "Automatiq prices", "tickpick": "TickPick prices"}
+
+
+def problems(now=None):
+    """What is stopping offer pings right now: ({key: reason}, unknown), where
+    `unknown` holds keys that can't be judged at the moment (a scan still
+    running, reads that stopped because the laptop is off) - neither broken
+    nor recovered."""
+    now = now or _now()
+    glob = settings()
+    out, unknown = {}, set()
+    if glob["market_enabled"]:
+        ok_at = _parse_iso(db.setting_get(SET_MARKET_OK))
+        limit = max(45, 4 * glob["market_minutes"])
+        if ok_at and (now - ok_at).total_seconds() > limit * 60:
+            out["scan"] = (f"no good scan since {ok_at.astimezone(NY):%b %d %H:%M} NY"
+                           + (f": {market_run['error']}" if market_run.get("error") else ""))
+        elif market_run.get("running") or not (market_run.get("at") or market_run.get("error")):
+            unknown.add("scan")
+        elif market_run.get("error"):
+            out["scan"] = market_run["error"]
+        elif market_run["errors"] > market_run["read"]:
+            out["scan"] = f"{market_run['errors']} of {market_run['events']} order books failed to read"
+    wants_b2b = [e for e in list_events() if not e.get("paused") and
+                 (e.get("auto") == "market" or e.get("automatiq_ref") or e.get("tickpick_ref"))]
+    if not wants_b2b:
+        return out, unknown
+    seen = _parse_iso(db.setting_get("snipe_relay_seen_at"))
+    if seen is None or (now - seen).total_seconds() > RELAY_SILENT_MINUTES * 60:
+        out["relay"] = ("not checking in since " + f"{seen.astimezone(NY):%b %d %H:%M} NY" if seen
+                        else "has never checked in") + " - is it on, and is the B2B relay running?"
+        unknown.update(B2B_PLATFORMS)
+        return out, unknown
+    cutoff = _iso(now - timedelta(minutes=30))
+    for plat in B2B_PLATFORMS:
+        rows = _rows("SELECT error, error_at, fetched_at FROM snipe_snapshots WHERE platform = ?", (plat,))
+        ok = any((r["fetched_at"] or "") >= cutoff for r in rows)
+        bad = [r for r in rows if (r["error_at"] or "") >= cutoff
+               and not (r["error"] or "").startswith("search hit another venue")]
+        if ok:
+            continue
+        if bad:
+            last = max(bad, key=lambda r: r["error_at"])
+            out[plat] = f"every read is failing: {(last['error'] or '')[:160]}"
+        else:
+            unknown.add(plat)       # nothing was due (e.g. outside active hours)
+    return out, unknown
+
+
+def run_health():
+    """Every 5 min: one #health ping when something above has been broken for
+    HEALTH_GRACE_MINUTES, and one when it works again. State is a setting, so
+    a restart neither re-pings nor forgets."""
+    import notify
+    if not settings()["enabled"] or db.setting_get_bool("master_paused", False):
+        return None
+    now = _now()
+    found, unknown = problems(now)
+    try:
+        state = json.loads(db.setting_get(SET_HEALTH) or "{}")
+    except ValueError:
+        state = {}
+    broke, recovered = [], []
+    for key in HEALTH_NAME:
+        old = state.get(key)
+        if key in found:
+            cur = state[key] = {"since": (old or {}).get("since") or _iso(now),
+                                "reason": found[key], "pinged": bool((old or {}).get("pinged"))}
+            if not cur["pinged"] and (now - _parse_iso(cur["since"])).total_seconds() \
+                    >= HEALTH_GRACE_MINUTES * 60:
+                cur["pinged"] = True
+                broke.append((key, HEALTH_NAME[key], "error", found[key]))
+        elif old and key not in unknown:
+            del state[key]
+            if old.get("pinged"):
+                recovered.append((key, HEALTH_NAME[key], "ok", None))
+    db.setting_set(SET_HEALTH, json.dumps(state), _iso(now))
+    if (broke or recovered) and not db.setting_get_bool("master_muted", False):
+        res = notify.notify_events_health(broke, recovered, title="CrowdVolt offers", path="/snipes")
+        print(f"[snipe-health] {res}", flush=True)
+    return {"broke": broke, "recovered": recovered}
 
 
 def section_summary(snaps):

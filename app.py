@@ -2694,7 +2694,9 @@ def _build_combined_sales(only_canceled=False):
     sale_overrides = db.all_sale_overrides()
     groups = _event_groups()
     group_cpu = _group_cost_per_unit(groups)
+    arb_sales = db.all_arb_sale_keys()
     for r in out:
+        r["is_arb"] = (r.get("source"), str(r.get("sale_id"))) in arb_sales
         ov = sale_overrides.get((r.get("source"), str(r.get("sale_id"))))
         if ov:
             _apply_overrides(r, ov, _SALE_NUMERIC)
@@ -3519,6 +3521,26 @@ def api_sales_unhide():
         return jsonify({"error": "source and sale_id required"}), 400
     db.unhide_sale(source, sale_id)
     return jsonify({"ok": True})
+
+
+@app.route("/api/sales/arb", methods=["POST"])
+def api_sales_arb():
+    """Tick / untick sales as arbitrage (CrowdVolt offer filled from a B2B
+    site): {sales: [{source, sale_id}], arb: bool}."""
+    from flask import request
+    body = request.get_json(silent=True) or {}
+    sales, on = body.get("sales"), body.get("arb")
+    if not isinstance(sales, list) or not sales or not isinstance(on, bool):
+        return jsonify({"error": "sales (a list) and arb (true/false) required"}), 400
+    keys = []
+    for s in sales:
+        source = str((s.get("source") if isinstance(s, dict) else None) or "").strip()
+        sale_id = str((s.get("sale_id") if isinstance(s, dict) else None) or "").strip()
+        if not source or not sale_id:
+            return jsonify({"error": "every sale needs source and sale_id"}), 400
+        keys.append((source, sale_id))
+    db.set_sales_arb(keys, on, datetime.now(timezone.utc).isoformat())
+    return jsonify({"ok": True, "count": len(keys)})
 
 
 @app.route("/api/sales/cancel", methods=["POST"])
@@ -11192,6 +11214,11 @@ if SNIPE_ENABLED:
                       max_instances=1, coalesce=True)
     # All-events CrowdVolt offer scan; wakes every minute, runs when its own
     # interval (default 10 min, /snipes) has passed. A pass takes minutes.
+    # Pings #health when the offer scan, the watch login or the laptop's
+    # Automatiq/TickPick reads stay broken (they used to die silently).
+    scheduler.add_job(lambda: b2b_snipe.run_health(), "interval", minutes=5,
+                      id="b2b_snipe_health", start_date=datetime.now() + timedelta(minutes=7),
+                      max_instances=1)
     scheduler.add_job(lambda: b2b_snipe.run_market_scan(), "interval", minutes=1,
                       id="b2b_snipe_market", start_date=datetime.now() + timedelta(minutes=2),
                       max_instances=1, coalesce=True)

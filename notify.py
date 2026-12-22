@@ -839,7 +839,7 @@ def send_todo_digest(due_today, overdue):
     return {"discord": discord_result, "email": email_result}
 
 
-def notify_events_health(broke, recovered):
+def notify_events_health(broke, recovered, title="Event tracking", path="/events"):
     """/events health: ONE message per run listing tracked shows that just
     went stale / blocked / erroring, and ones that came back. Each item is
     (row_id, name, state, reason). Goes to #health (DISCORD_WEBHOOK_HEALTH
@@ -864,9 +864,9 @@ def notify_events_health(broke, recovered):
     if recovered:
         parts.append(f"{len(recovered)} recovered")
     embed = {
-        "title": "🩺 Event tracking: " + ", ".join(parts),
+        "title": f"🩺 {title}: " + ", ".join(parts),
         "description": "\n".join(lines)[:4000],
-        "url": BASE_URL + "/events",
+        "url": BASE_URL + path,
         "color": 0xD1242F if broke else 0x1A7F37,
     }
     return {"discord": _post_discord(url, {"embeds": [embed]})}

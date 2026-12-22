@@ -5,6 +5,8 @@
 # relays that fetch them from home and push the results to kartis.homes:
 #   eventim_relay.py   every 5 min, its own Chrome (CDP :9333): eventim, Marquee (tao), shotgun
 #   dice_relay.py      --loop, every 60s, plain HTTP
+#   b2b_relay.py       --loop, its own Chrome (CDP :9334, profile user_data_b2b)
+#                      signed into Automatiq + TickPick by hand: /snipes offer pings
 # Tixr is NOT relayed from here: the VPS fetches it itself every 2 min, faster
 # than this relay. Marquee is: from the VPS's IP Cloudflare needs a click every
 # ~25 min, from a home IP it passes on its own (scripts\relay_check.py, 2026-11-01).
@@ -110,6 +112,21 @@ Register-ScheduledTask -TaskName "Kartis DICE relay" -Force -Principal $principa
     -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $me) -Settings $diceSettings | Out-Null
 Ok "DICE relay: at logon, loops forever"
 
+# B2B relay (Automatiq + TickPick prices for the CrowdVolt offer pings). The
+# 5-minute repeat is the crash/reboot recovery: b2b_relay.py exits at once when
+# a copy is already running, and it opens its own Chrome when that is closed.
+$b2bTriggers = @(
+    (New-ScheduledTaskTrigger -AtLogOn -User $me),
+    (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) -RepetitionInterval (New-TimeSpan -Minutes 5))
+)
+Register-ScheduledTask -TaskName "Kartis B2B relay" -Force -Principal $principal `
+    -Action (New-ScheduledTaskAction -Execute $pyw -Argument "b2b_relay.py --loop" -WorkingDirectory $Root) `
+    -Trigger $b2bTriggers -Settings $diceSettings | Out-Null
+Ok "B2B relay: at logon, restarted within 5 min if it dies"
+if (-not (Test-Path (Join-Path $Root "user_data_b2b"))) {
+    Warn "first time here: sign into Automatiq and TickPick in the Chrome window it opens"
+}
+
 # Nightly code update (relay changes are rare; nothing else updates this box).
 $git = (Get-Command git -ErrorAction SilentlyContinue).Source
 if ($git) {
@@ -140,5 +157,6 @@ Get-Content "logs\eventim_relay.log" -Tail 8 -ErrorAction SilentlyContinue
 Step "Starting the tasks"
 Start-ScheduledTask -TaskName "Kartis DICE relay"
 Start-ScheduledTask -TaskName "Kartis relay (eventim, Marquee, shotgun)"
-Ok "running. Logs: $Root\logs\dice_relay.log and eventim_relay.log"
+Start-ScheduledTask -TaskName "Kartis B2B relay"
+Ok "running. Logs: $Root\logs\dice_relay.log, eventim_relay.log and b2b_relay.log"
 Write-Host "`nDone. Tell Claude it's running so it can turn the relays off on the main PC and the VPS." -ForegroundColor Cyan
