@@ -20,6 +20,7 @@ from openpyxl import Workbook
 import attachments as attachments_mod
 import b2b
 import barby
+import arb_match
 import b2b_snipe
 import checkin
 import stock_sheet
@@ -2694,9 +2695,10 @@ def _build_combined_sales(only_canceled=False):
     sale_overrides = db.all_sale_overrides()
     groups = _event_groups()
     group_cpu = _group_cost_per_unit(groups)
-    arb_sales = db.all_arb_sale_keys()
+    arb_sales = db.all_arb_sales()
     for r in out:
-        r["is_arb"] = (r.get("source"), str(r.get("sale_id"))) in arb_sales
+        arb = arb_sales.get((r.get("source"), str(r.get("sale_id"))))
+        r["is_arb"] = arb is not None
         ov = sale_overrides.get((r.get("source"), str(r.get("sale_id"))))
         if ov:
             _apply_overrides(r, ov, _SALE_NUMERIC)
@@ -2708,6 +2710,13 @@ def _build_combined_sales(only_canceled=False):
             r["cost"] = round(cpu * (r.get("qty") or 0), 2)
             r["cost_per_unit"] = round(cpu, 2)
             r["cost_source"] = "event_split"
+        # An arb sale was filled from its own B2B order, so that order's cost
+        # beats any guess or whole-event split; a cost typed on the row wins.
+        if arb and arb["orders"]:
+            r["arb_orders"] = arb["orders"]
+            if arb["cost"] is not None and not (ov and "cost" in ov):
+                r["cost"] = arb["cost"]
+                r["cost_source"] = "arb"
     _apply_group_displays(out, _event_group_displays())
     return out
 
@@ -3541,6 +3550,87 @@ def api_sales_arb():
         keys.append((source, sale_id))
     db.set_sales_arb(keys, on, datetime.now(timezone.utc).isoformat())
     return jsonify({"ok": True, "count": len(keys)})
+
+
+def _arb_suggestions(rows):
+    """Likely arb sales with the B2B orders that would have filled them, for
+    the /sales panel: [{source, sale_id, cost, orders: [...], ...}]."""
+    orders = db.b2b_orders_all()
+    if not orders:
+        return []
+    spent = {}
+    skip = db.all_arb_dismissed_keys()
+    for r in rows:
+        key = (r["source"], str(r["sale_id"]))
+        if r.get("arb_orders"):
+            skip.add(key)
+            for o in r["arb_orders"]:
+                spent[o["order_id"]] = spent.get(o["order_id"], 0) + (o["qty"] or 0)
+    # Already tied to stock that didn't come from a B2B buy: a regular sale.
+    skip |= {k for k, ids in db.dice_links_with_b2b().items() if None in ids}
+    skip |= {(m["sale_source"], str(m["sale_id"])) for m in db.all_matches()}
+    found = arb_match.suggest(rows, orders, tokens=_show_tokens, same_show=_same_show,
+                              to_usd=b2b._usd, spent=spent, skip=skip)
+    by_id = {o["id"]: o for o in orders}
+    typed = db.all_sale_overrides()
+    out = []
+    for r in rows:
+        key = (r["source"], str(r["sale_id"]))
+        s = found.get(key)
+        if not s:
+            continue
+        own = r.get("cost") if "cost" in typed.get(key, {}) else None
+        cost = own if own is not None else s["cost"]
+        payout = _sale_payout(r)
+        out.append({
+            **{k: r.get(k) for k in ("source", "sale_id", "order_id", "event_name", "event_date_iso",
+                                     "sale_date_iso", "section", "qty", "is_arb")},
+            "payout": payout, "cost": round(cost or 0, 2), "cost_typed": own is not None,
+            "orders_cost": s["cost"],
+            "profit": round(payout - (cost or 0), 2), "check_section": s["check_section"],
+            "orders": [{**o, "platform": b2b.LABELS.get(by_id[o["order_id"]]["platform"]),
+                        "ref": ("" if (by_id[o["order_id"]].get("order_ref") or "").startswith("x-")
+                                else by_id[o["order_id"]].get("order_ref")),
+                        "event_name": by_id[o["order_id"]].get("event_name"),
+                        "section": by_id[o["order_id"]].get("section"),
+                        "bought_on": str(arb_match._day(by_id[o["order_id"]].get("placed_at")
+                                                   or by_id[o["order_id"]].get("confirmed_at")))}
+                       for o in s["orders"]]})
+    return sorted(out, key=lambda x: x["sale_date_iso"] or "", reverse=True)
+
+
+@app.route("/api/sales/arb/suggestions")
+def api_sales_arb_suggestions():
+    return jsonify({"suggestions": _arb_suggestions(_build_combined_sales())})
+
+
+@app.route("/api/sales/arb/answer", methods=["POST"])
+def api_sales_arb_answer():
+    """Answer suggestions: {arb: bool, sales: [{source, sale_id, order_ids}]}.
+    Yes ticks the sale and books the matched orders' cost, but only if the
+    match is still the one that was on screen (order_ids); no hides the
+    suggestion for good."""
+    from flask import request
+    body = request.get_json(silent=True) or {}
+    sales, yes = body.get("sales"), body.get("arb")
+    if (not isinstance(yes, bool) or not isinstance(sales, list) or not sales
+            or not all(isinstance(s, dict) and s.get("source") and s.get("sale_id") for s in sales)):
+        return jsonify({"error": "arb (true/false) and sales [{source, sale_id}] required"}), 400
+    now = datetime.now(timezone.utc).isoformat()
+    if not yes:
+        db.dismiss_sale_arb([(s["source"], str(s["sale_id"])) for s in sales], now)
+        return jsonify({"ok": True, "count": len(sales), "changed": 0})
+    current = {(s["source"], str(s["sale_id"])): s for s in _arb_suggestions(_build_combined_sales())}
+    done = 0
+    for s in sales:
+        hit = current.get((s["source"], str(s["sale_id"])))
+        if not hit or sorted(o["order_id"] for o in hit["orders"]) != sorted(s.get("order_ids") or []):
+            continue
+        links = [{k: o[k] for k in ("order_id", "qty", "each")} for o in hit["orders"]]
+        # The orders' cost, even when a typed cost is what the row shows.
+        db.accept_sale_arb(hit["source"], hit["sale_id"], hit["orders_cost"], links, now)
+        done += 1
+    return jsonify({"ok": True, "count": done, "changed": len(sales) - done})
 
 
 @app.route("/api/sales/cancel", methods=["POST"])

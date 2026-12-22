@@ -61,6 +61,15 @@
   .arb-tick input { margin: 0; accent-color: var(--purple); cursor: pointer; }
   .arb-tick.on { color: var(--purple); font-weight: 600; }
   #arb-split { font-size: 12px; color: var(--muted); margin: -4px 0 12px; }
+  #arb-suggest { border: 1px solid var(--purple); margin: 0 0 16px; padding: 10px 14px; background: var(--bg-2); font-size: 12px; }
+  #arb-suggest .head { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
+  #arb-suggest .head b { color: var(--purple); }
+  #arb-suggest .item { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; padding: 8px 0; border-top: 1px solid var(--line); }
+  #arb-suggest .item > div { flex: 1 1 240px; }
+  #arb-suggest .item > .acts { flex: 0 0 auto; }
+  #arb-suggest .warn { color: var(--amber); }
+  #arb-suggest button { font-family: inherit; font-size: 11px; padding: 5px 10px; background: var(--bg-3); color: var(--text); border: 1px solid var(--line); cursor: pointer; }
+  #arb-suggest button.yes { color: var(--purple); border-color: var(--purple); }
   #arb-split b { color: var(--text); }
   .pill-bar { display: flex; gap: 4px; margin-bottom: 12px; }
   .pill-bar .pill { font-family: inherit; font-size: 10px; letter-spacing: 1.5px; padding: 5px 12px; border: 1px solid var(--line); background: var(--bg-2); color: var(--muted); cursor: pointer; text-transform: uppercase; }
@@ -243,6 +252,7 @@
   </div>
 
   <div id="arb-split" style="display:none"></div>
+  <div id="arb-suggest" style="display:none"></div>
 
   <h2 id="recent-header">RECENT <span class="count" id="recent-count"></span><span class="count" id="recent-rev"></span>
     <button type="button" id="toggle-recent" class="pill" style="margin-left:auto;font-size:10px;letter-spacing:1.5px;padding:4px 10px;background:var(--bg-2);color:var(--muted);border:1px solid var(--line);cursor:pointer;text-transform:uppercase;">Hide</button>
@@ -1277,10 +1287,47 @@ async function setArb(rows, on) {
     method: "POST", headers: {"Content-Type": "application/json"},
     body: JSON.stringify({arb: on, sales: rows.map(x => ({source: x.source, sale_id: String(x.sale_id)}))}),
   }).catch(() => null);
-  if (r && r.ok) for (const x of rows) x.is_arb = on;
-  else alert("Couldn't save the arb tick. Try again.");
-  render();
+  if (!r || !r.ok) alert("Couldn't save the arb tick. Try again.");
+  await load();   // unticking also gives back the cost an accepted match set
 }
+
+// --- likely-arb suggestions ---
+let _arbSuggest = [];
+async function loadArbSuggest() {
+  const r = await fetch("/api/sales/arb/suggestions").catch(() => null);
+  _arbSuggest = r && r.ok ? (await r.json()).suggestions : [];
+  const box = document.getElementById("arb-suggest");
+  box.style.display = _arbSuggest.length ? "" : "none";
+  box.innerHTML = `<div class="head"><b>Likely arb sales (${_arbSuggest.length})</b>
+      <span class="muted">CrowdVolt sales that match a B2B buy. Yes marks the sale as arb and fills in the cost.</span>
+      ${_arbSuggest.length > 1 ? '<button class="yes" data-arb-all style="margin-left:auto">Yes to all</button>' : ""}</div>` +
+    _arbSuggest.map((s, i) => `<div class="item">
+      <div><b>${esc(s.event_name)}</b> <span class="muted">${esc(fmtDate(s.event_date_iso))}</span><br>
+        Sold ${esc(fmtDate(s.sale_date_iso))}: ${s.qty} × ${esc(s.section || "?")}, you got ${money(s.payout)}</div>
+      <div>${s.orders.map(o => `Bought ${esc(fmtDate(o.bought_on))} on ${esc(o.platform)}${o.ref ? " " + esc(o.ref) : ""}: ${o.qty} × ${esc(o.section || "?")} at ${money(o.each)}`).join("<br>")}
+        ${s.check_section ? '<br><span class="warn">Ticket types are named differently. Check they match.</span>' : ""}</div>
+      <div>Cost ${money(s.cost)}${s.cost_typed ? " (the cost you typed stays)" : ""}<br>
+        <span style="color:var(--${s.profit >= 0 ? "green" : "red"})">${money(s.profit)} profit${s.cost ? ` · ${(s.profit / s.cost * 100).toFixed(1)}% ROI` : ""}</span></div>
+      <div class="acts"><button class="yes" data-arb-yes="${i}">Yes, arb</button> <button data-arb-no="${i}">No</button></div>
+    </div>`).join("");
+}
+async function answerArb(list, yes) {
+  const r = await fetch("/api/sales/arb/answer", {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({arb: yes, sales: list.map(s => ({
+      source: s.source, sale_id: s.sale_id, order_ids: s.orders.map(o => o.order_id)}))}),
+  }).catch(() => null);
+  if (!r || !r.ok) alert("Couldn't save that. Try again.");
+  else if ((await r.json()).changed) alert("Some matches changed since the page loaded, so those weren't saved. Look again.");
+  await load();
+}
+document.getElementById("arb-suggest").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b || b.disabled) return;
+  const list = "arbAll" in b.dataset ? _arbSuggest : [_arbSuggest[b.dataset.arbYes ?? b.dataset.arbNo]];
+  document.querySelectorAll("#arb-suggest button").forEach(x => { x.disabled = true; });
+  answerArb(list, !("arbNo" in b.dataset));
+});
 document.addEventListener("change", (e) => {
   const cb = e.target.closest("input[data-arb]");
   if (!cb) return;
@@ -1363,6 +1410,7 @@ async function load() {
     }
   }
   render();
+  loadArbSuggest();
 }
 
 for (const id of ["q-search", "q-source", "q-sort", "q-new"]) {

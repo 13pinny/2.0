@@ -148,6 +148,15 @@ CREATE TABLE IF NOT EXISTS sales_arb (
     source TEXT NOT NULL,
     sale_id TEXT NOT NULL,
     marked_at TEXT NOT NULL,
+    cost REAL,              -- what the B2B tickets cost; NULL = ticked by hand
+    orders_json TEXT,       -- [{order_id, qty, each}] b2b_orders behind it
+    PRIMARY KEY (source, sale_id)
+);
+CREATE TABLE IF NOT EXISTS sales_arb_dismissed (
+    -- "Not arb" on a suggestion: never suggest that sale again.
+    source TEXT NOT NULL,
+    sale_id TEXT NOT NULL,
+    dismissed_at TEXT NOT NULL,
     PRIMARY KEY (source, sale_id)
 );
 CREATE TABLE IF NOT EXISTS event_group_merges (
@@ -1629,6 +1638,11 @@ def init():
         # CrowdVolt reports the seller fee per order and it is NOT a flat
         # percentage (observed 3.3%-8.8%, always a whole dollar). Promoted
         # out of raw_cells so /cvfees can group and fit against it.
+        arb_cols = {row["name"] for row in conn.execute("PRAGMA table_info(sales_arb)").fetchall()}
+        if "cost" not in arb_cols:
+            conn.execute("ALTER TABLE sales_arb ADD COLUMN cost REAL")
+        if "orders_json" not in arb_cols:
+            conn.execute("ALTER TABLE sales_arb ADD COLUMN orders_json TEXT")
         cs_cols = {row["name"] for row in conn.execute("PRAGMA table_info(crowdvolt_sales)").fetchall()}
         if "fee" not in cs_cols:
             conn.execute("ALTER TABLE crowdvolt_sales ADD COLUMN fee REAL")
@@ -2601,10 +2615,42 @@ def set_sales_arb(keys, on, now_iso):
             conn.executemany("DELETE FROM sales_arb WHERE source = ? AND sale_id = ?", keys)
 
 
-def all_arb_sale_keys():
+def accept_sale_arb(source, sale_id, cost, orders, now_iso):
+    """Tick a sale as arb with the B2B orders that filled it and their cost."""
     with connect() as conn:
-        rows = conn.execute("SELECT source, sale_id FROM sales_arb").fetchall()
+        conn.execute("INSERT OR REPLACE INTO sales_arb (source, sale_id, marked_at, cost, orders_json) "
+                     "VALUES (?, ?, ?, ?, ?)", (source, str(sale_id), now_iso, cost, json.dumps(orders)))
+
+
+def dismiss_sale_arb(keys, now_iso):
+    with connect() as conn:
+        conn.executemany("INSERT OR REPLACE INTO sales_arb_dismissed (source, sale_id, dismissed_at) "
+                         "VALUES (?, ?, ?)", [(s, str(i), now_iso) for s, i in keys])
+
+
+def all_arb_dismissed_keys():
+    with connect() as conn:
+        rows = conn.execute("SELECT source, sale_id FROM sales_arb_dismissed").fetchall()
     return {(r["source"], r["sale_id"]) for r in rows}
+
+
+def all_arb_sales():
+    """{(source, sale_id): {cost, orders}} for every sale ticked arb."""
+    with connect() as conn:
+        rows = conn.execute("SELECT source, sale_id, cost, orders_json FROM sales_arb").fetchall()
+    return {(r["source"], r["sale_id"]): {"cost": r["cost"], "orders": json.loads(r["orders_json"] or "[]")}
+            for r in rows}
+
+
+def dice_links_with_b2b():
+    """{(sale_source, sale_id): [b2b_order_id or None, ...]}: None = linked to
+    a DICE ticket that was NOT a B2B buy."""
+    out = {}
+    with connect() as conn:
+        for r in conn.execute("SELECT l.sale_source, l.sale_id, p.b2b_order_id FROM dice_sale_links l "
+                              "JOIN dice_purchases p ON p.id = l.purchase_id"):
+            out.setdefault((r["sale_source"], str(r["sale_id"])), []).append(r["b2b_order_id"])
+    return out
 
 
 # --- Event-group merges ---
