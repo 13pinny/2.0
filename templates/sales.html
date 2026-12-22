@@ -57,6 +57,11 @@
   h2 { font-size: 13px; letter-spacing: 2px; text-transform: uppercase; margin: 28px 0 10px; color: var(--text); display: flex; align-items: baseline; gap: 12px; }
   h2:first-of-type { margin-top: 0; }
   h2 .count { color: var(--muted); font-weight: 400; font-size: 11px; }
+  .arb-tick { display: inline-flex; align-items: center; gap: 3px; margin-left: 6px; font-size: 9px; letter-spacing: 1px; color: var(--muted); cursor: pointer; }
+  .arb-tick input { margin: 0; accent-color: var(--purple); cursor: pointer; }
+  .arb-tick.on { color: var(--purple); font-weight: 600; }
+  #arb-split { font-size: 12px; color: var(--muted); margin: -4px 0 12px; }
+  #arb-split b { color: var(--text); }
   .pill-bar { display: flex; gap: 4px; margin-bottom: 12px; }
   .pill-bar .pill { font-family: inherit; font-size: 10px; letter-spacing: 1.5px; padding: 5px 12px; border: 1px solid var(--line); background: var(--bg-2); color: var(--muted); cursor: pointer; text-transform: uppercase; }
   .profit-foot { margin-top: 30px; padding-top: 16px; border-top: 1px solid var(--line); text-align: right; }
@@ -223,6 +228,11 @@
       <option value="all">SHOW: ALL</option>
       <option value="new">ONLY NEW v JJ</option>
     </select>
+    <select id="q-arb" title="Arbitrage = a CrowdVolt offer filled with a cheaper B2B ticket. Tick ARB on a sale to mark it.">
+      <option value="all">REGULAR + ARB</option>
+      <option value="regular">REGULAR ONLY</option>
+      <option value="arb">ARB ONLY</option>
+    </select>
     <select id="q-sort">
       <option value="event-asc" selected>EVENT DATE ↑ (TODAY-FIRST)</option>
       <option value="event-desc">EVENT DATE ↓</option>
@@ -231,6 +241,8 @@
       <option value="rev-desc">REV ↓</option>
     </select>
   </div>
+
+  <div id="arb-split" style="display:none"></div>
 
   <h2 id="recent-header">RECENT <span class="count" id="recent-count"></span><span class="count" id="recent-rev"></span>
     <button type="button" id="toggle-recent" class="pill" style="margin-left:auto;font-size:10px;letter-spacing:1.5px;padding:4px 10px;background:var(--bg-2);color:var(--muted);border:1px solid var(--line);cursor:pointer;text-transform:uppercase;">Hide</button>
@@ -289,6 +301,8 @@
 <div id="bulk-bar">
   <span class="bulk-count" id="bulk-count">0 selected</span>
   <button class="primary" id="bulk-edit">Edit</button>
+  <button id="bulk-arb">Mark arb</button>
+  <button id="bulk-unarb">Not arb</button>
   <button class="danger" id="bulk-delete">Delete</button>
   <button id="bulk-clear">Clear</button>
 </div>
@@ -601,7 +615,7 @@ function _renderRow(r) {
     <td class="${ed('event_name')}">${esc(r.event_name)}<div class="muted" style="font-size:11px;">${esc(fmtDateTime(r.event_date_iso || r.event_date))}</div></td>
     <td class="${ed('venue')}">${esc(r.venue)}</td>
     <td class="${ed('section')}">${esc(r.section)}${r.row ? " / " + esc(r.row) : ""}</td>
-    <td><span class="src src-${esc(r.source)}">${esc(_srcLabel(r.source))}</span>${newBadge}</td>
+    <td><span class="src src-${esc(r.source)}">${esc(_srcLabel(r.source))}</span>${newBadge}<label class="arb-tick${r.is_arb ? " on" : ""}" title="Arbitrage: a CrowdVolt offer filled with a cheaper B2B ticket"><input type="checkbox" data-arb="${esc(selKey)}"${r.is_arb ? " checked" : ""}>ARB</label></td>
     <td class="cell-edit ${ed('platform')}" data-edit-field="platform" title="Click to edit platform">${esc(r.platform)}${r.buyer ? `<div class="muted" style="font-size:10px;">→ ${esc(r.buyer)}</div>` : ""}</td>
     <td class="muted" style="font-size:11px;">${esc(r.order_id || "")}</td>
     <td class="num ${ed('qty')}">${r.qty ?? ""}</td>
@@ -799,7 +813,9 @@ function _renderGrouped(tbody, rows, groupOrder) {
   }
 }
 
-function _filterRows() {
+// Everything except the regular/arb choice, so the split line under the
+// totals can always compare the two.
+function _filterRowsAnyKind() {
   const q = _searchNorm(document.getElementById("q-search").value);
   const src = document.getElementById("q-source").value;
   const onlyNew = document.getElementById("q-new").value === "new";
@@ -810,6 +826,26 @@ function _filterRows() {
     if (q && !(_searchNorm(r.event_name).includes(q) || _searchNorm(r.venue).includes(q) || _searchNorm(r.platform).includes(q))) return false;
     return true;
   });
+}
+
+function _filterRows() {
+  const kind = document.getElementById("q-arb").value;
+  const rows = _filterRowsAnyKind();
+  return kind === "all" ? rows : rows.filter(r => !!r.is_arb === (kind === "arb"));
+}
+
+function _renderArbSplit() {
+  const rows = _filterRowsAnyKind();
+  const arb = rows.filter(r => r.is_arb);
+  const box = document.getElementById("arb-split");
+  box.style.display = arb.length ? "" : "none";
+  const line = (label, rs) => {
+    const cost = rs.reduce((s, r) => s + (r.cost || 0), 0);
+    const profit = rs.reduce((s, r) => s + (_payout(r) || 0), 0) - cost;
+    const roi = cost ? `${(profit / cost * 100).toFixed(1)}% ROI` : "no cost entered";
+    return `<b>${label}</b> ${rs.length} ${rs.length === 1 ? "sale" : "sales"} · ${money(profit)} profit · ${roi}`;
+  };
+  box.innerHTML = line("Regular", rows.filter(r => !r.is_arb)) + " &nbsp;|&nbsp; " + line("Arb", arb);
 }
 
 function _updateMetrics(filtered) {
@@ -1231,8 +1267,34 @@ function render() {
   document.getElementById("sub").textContent = `${rows.length} of ${_rows.length} shown`;
   document.getElementById("all-count").textContent = `(${rows.length})`;
   _updateMetrics(filtered);
+  _renderArbSplit();
   renderRecent(filtered);
 }
+
+// --- arbitrage tick ---
+async function setArb(rows, on) {
+  const r = await fetch("/api/sales/arb", {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({arb: on, sales: rows.map(x => ({source: x.source, sale_id: String(x.sale_id)}))}),
+  }).catch(() => null);
+  if (r && r.ok) for (const x of rows) x.is_arb = on;
+  else alert("Couldn't save the arb tick. Try again.");
+  render();
+}
+document.addEventListener("change", (e) => {
+  const cb = e.target.closest("input[data-arb]");
+  if (!cb) return;
+  const row = _rows.find(r => _selKey(r) === cb.dataset.arb);
+  if (row) setArb([row], cb.checked);
+});
+try {
+  const saved = localStorage.getItem("sales_arb_view");
+  if (["all", "regular", "arb"].includes(saved)) document.getElementById("q-arb").value = saved;
+} catch (e) {}
+document.getElementById("q-arb").addEventListener("change", (e) => {
+  try { localStorage.setItem("sales_arb_view", e.target.value); } catch (err) {}
+  render();
+});
 
 // Date filter wiring
 document.getElementById("basis-pills").addEventListener("click", (e) => {
@@ -1391,6 +1453,16 @@ document.getElementById("bulk-clear").addEventListener("click", () => {
   for (const k of Array.from(_selected)) _toggleSelKey(k, false);
   _renderBulkBar();
 });
+
+for (const [id, on] of [["bulk-arb", true], ["bulk-unarb", false]]) {
+  document.getElementById(id).addEventListener("click", async () => {
+    const rows = _selectedRows();
+    if (!rows.length) return;
+    await setArb(rows, on);
+    for (const k of Array.from(_selected)) _toggleSelKey(k, false);
+    _renderBulkBar();
+  });
+}
 
 document.getElementById("bulk-delete").addEventListener("click", async () => {
   const rows = _selectedRows();
@@ -1661,7 +1733,7 @@ async function saveEditModal() {
 
 document.addEventListener("dblclick", (e) => {
   if (e.target.closest(".modal-bg")) return;
-  if (e.target.closest("button")) return;
+  if (e.target.closest("button, .arb-tick")) return;
   const tr = e.target.closest("tr");
   if (!tr || !tr._row) return;
   e.preventDefault();

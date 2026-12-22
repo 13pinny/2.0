@@ -459,6 +459,29 @@ def run_pass(sites):
     return done
 
 
+LOCK_PORT = 47934
+_lock_sock = None
+
+
+def single_instance(wait=15):
+    """One loop per machine: the scheduled task starts this every few minutes
+    so a crash or reboot heals itself, and the extra starts exit here. Waits
+    a little because the self-restart below briefly overlaps its parent."""
+    import socket
+    global _lock_sock
+    for i in range(wait):
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            s.bind(("127.0.0.1", LOCK_PORT))
+            s.listen(1)
+            _lock_sock = s
+            return True
+        except OSError:
+            s.close()
+            time.sleep(1)
+    return False
+
+
 def connect():
     from patchright.sync_api import sync_playwright
     ensure_chrome()
@@ -481,6 +504,8 @@ def main():
         if sys.stdout is None:          # pythonw: no console
             LOG.parent.mkdir(exist_ok=True)
             sys.stdout = sys.stderr = open(LOG, "a", encoding="utf-8")
+    if a.loop and not single_instance():
+        return 0            # already running
     pw, sites = connect()
     if a.probe:
         rows = sites[a.probe[0]].listings(a.probe[1])

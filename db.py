@@ -142,6 +142,14 @@ CREATE TABLE IF NOT EXISTS sales_canceled (
     reason TEXT,
     PRIMARY KEY (source, sale_id)
 );
+CREATE TABLE IF NOT EXISTS sales_arb (
+    -- Sales ticked on /sales as arbitrage: a CrowdVolt buy offer filled with
+    -- a cheaper ticket bought on a B2B site. Same keys as sales_hidden.
+    source TEXT NOT NULL,
+    sale_id TEXT NOT NULL,
+    marked_at TEXT NOT NULL,
+    PRIMARY KEY (source, sale_id)
+);
 CREATE TABLE IF NOT EXISTS event_group_merges (
     -- raw_group_key is the auto-clustered group key Kartis would assign on
     -- its own (norm_name|iso|norm_venue). When the user merges two or more
@@ -2577,6 +2585,26 @@ def all_canceled_sales():
             "ORDER BY canceled_at DESC"
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+# --- Arbitrage sales ---
+# A flag, not an archive: arb sales still count in every total. /sales can
+# show them together with regular sales, on their own, or not at all.
+
+def set_sales_arb(keys, on, now_iso):
+    keys = [(str(s), str(i)) for s, i in keys]
+    with connect() as conn:
+        if on:
+            conn.executemany("INSERT OR IGNORE INTO sales_arb (source, sale_id, marked_at) "
+                             "VALUES (?, ?, ?)", [(s, i, now_iso) for s, i in keys])
+        else:
+            conn.executemany("DELETE FROM sales_arb WHERE source = ? AND sale_id = ?", keys)
+
+
+def all_arb_sale_keys():
+    with connect() as conn:
+        rows = conn.execute("SELECT source, sale_id FROM sales_arb").fetchall()
+    return {(r["source"], r["sale_id"]) for r in rows}
 
 
 # --- Event-group merges ---
