@@ -227,6 +227,7 @@ def add(d):
 # --- Ticketmaster --------------------------------------------------------
 
 _TM_SOLD = {"BOOKED", "ISSUED", "ISSUED_TO_SEASON"}
+_TM_ISSUED = {"issued", "issued_to_season"}
 
 
 def _tm_json(path):
@@ -740,7 +741,10 @@ def check(row, session=None):
         db.seatmap_error(row["id"], f"{type(e).__name__}: {e}"[:400], _iso(now))
         raise
     layout, state, changes, pend, tags, meta, opened = res
-    db.seatmap_store(row, layout, state, changes, pend, tags, meta, tally(state), _iso(now),
+    counts = tally(state)
+    # Part of S, not a state of its own: see "Ticket issued" in CLAUDE.md.
+    counts["I"] = sum(s == "S" and t in _TM_ISSUED for s, t in zip(state, tags))
+    db.seatmap_store(row, layout, state, changes, pend, tags, meta, counts, _iso(now),
                      opened=opened, counts_min_seconds=COUNTS_MIN_SECONDS)
     return len(changes)
 
@@ -806,13 +810,14 @@ def tick(source, only=None):
 
 def summary(row, changes_since=None):
     c = row["counts"] or {}
-    seats = sum(c.values())
+    issued = c.get("I", 0)                              # already inside S
+    seats = sum(c.values()) - issued
     out = {k: row[k] for k in ("id", "source", "event_code", "perf_code", "starts_at", "paused",
                                "added_at", "baseline_at", "last_ok_at", "last_error", "last_error_at")}
     meta = row["meta"]
     out.update(name=meta.get("name") or row["name"], venue=meta.get("venue") or row["venue"],
                url=page_url(row), status=meta.get("status"), counts=c, seats=seats,
-               released=c.get("A", 0) + c.get("C", 0) + c.get("S", 0),
+               released=c.get("A", 0) + c.get("C", 0) + c.get("S", 0) - issued, issued=issued,
                unreleased=c.get("H", 0) + c.get("P", 0), unknown=c.get("U", 0),
                ended=bool(row["starts_at"] and row["starts_at"] < _iso(_now() - KEEP_AFTER_SHOW)))
     return out
@@ -871,8 +876,14 @@ def updates(mid, since):
     row = db.seatmap_get(mid)
     if not row:
         return None
-    return {**summary(row), "seats_n": len(row["layout"]) - (row["state"] or "").count("X"), "state": row["state"] or "",
-            "changes": db.seatmap_changes(mid, since), "sold": windows(mid),
+    changes = db.seatmap_changes(mid, since)
+    extra = {}
+    if changes and row["source"] == "tm":               # who holds a seat arrives with the change
+        names = sorted(set(row["tags"] or []))
+        pos = {t: i for i, t in enumerate(names)}
+        extra = {"tag_names": names, "tags": [pos[t] for t in row["tags"] or []]}
+    return {**summary(row), **extra, "seats_n": len(row["layout"]) - (row["state"] or "").count("X"), "state": row["state"] or "",
+            "changes": changes, "sold": windows(mid),
             "standing": row["meta"].get("standing") or [], "avail": row["meta"].get("avail"),
             "series": db.seatmap_counts(mid)}
 

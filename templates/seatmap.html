@@ -79,6 +79,7 @@
   table { width: 100%; border-collapse: collapse; font-size: 12px; }
   th { text-align: right; color: var(--muted); font-weight: 600; padding: 4px; border-bottom: 1px solid var(--line-2); position: sticky; top: -10px; background: var(--bg-2); }
   td { text-align: right; padding: 5px 4px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+  th button { border: 0; padding: 0; background: none; color: inherit; font-weight: 600; text-align: inherit; } th button span { opacity: .35; } th[aria-sort] button { color: var(--text); } th[aria-sort] button span { opacity: 1; }
   th:first-child, td:first-child { text-align: start; }
   td button { border: 0; padding: 0; background: none; color: var(--accent); text-align: start; }
   .charts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
@@ -162,20 +163,20 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt
 const num = n => Number(n || 0).toLocaleString("en-US");
 const pct = (a, b) => { if (!b) return "–"; const p = a / b * 100; return (a === b || a === 0 || (p >= 10 && p < 99) ? Math.round(p) : (Math.floor(p * 10) / 10).toFixed(1)) + "%"; };
 const ST = {
-  A: {name: "On sale", color: "#0ca35f"}, C: {name: "In a cart", color: "#e69500"}, S: {name: "Sold", color: "#1f4fa8"},
+  A: {name: "On sale", color: "#0ca35f"}, C: {name: "In a cart", color: "#e69500"}, S: {name: "Sold", color: "#1f4fa8"}, I: {name: "Ticket issued", color: "#8f4fe0"},
   P: {name: "Pulled back", color: "#d63aa8"}, H: {name: "Not released", color: "#c4ccd5"}, U: {name: "Unknown", color: "#dce1e7"},
 };
-const REL = {R: {name: "Released", color: "#2a78d6"}, N: {name: "Not released", color: "#eb6834"}, U: {name: "Unknown", color: "#e1e5ea"}};
-const relOf = s => s === "U" ? "U" : (s === "H" || s === "P") ? "N" : "R";
+const REL = {R: {name: "Released", color: "#2a78d6"}, I: {name: "Ticket issued", color: "#8f4fe0"}, N: {name: "Not released", color: "#eb6834"}, U: {name: "Unknown", color: "#e1e5ea"}};
+const relOf = s => s === "U" || s === "I" ? s : (s === "H" || s === "P") ? "N" : "R";
 const KIND = {
-  released: ["Released", "A"], sold: ["Sold", "S"], bulk: ["Bulk move to sold", "S"], offline: ["Sold without going on sale", "S"],
+  released: ["Released", "A"], sold: ["Sold", "S"], bulk: ["Bulk move to sold", "S"], offline: ["Sold without going on sale", "S"], issued: ["Ticket issued without going on sale", "I"],
   pulled: ["Pulled back", "P"], returned: ["Returned to sale", "A"], refund_held: ["Returned, held back", "H"],
   cart: ["Put in a cart", "C"], cart_back: ["Cart abandoned", "A"],
 };
 const FILTERS = [["released", "Released", ["released", "returned"]], ["sold", "Sold", ["sold"]],
-  ["co", "Moved by organiser", ["pulled", "bulk", "offline", "refund_held"]], ["cart", "Carts", ["cart", "cart_back"]]];
+  ["co", "Moved by organiser", ["pulled", "bulk", "offline", "issued", "refund_held"]], ["cart", "Carts", ["cart", "cart_back"]]];
 const TAGS = {
-  booked: "Booked", issued: "Ticket issued", issued_to_season: "Season ticket", cart: "Someone has it in a cart",
+  booked: "Booked", issued: "Not a normal website sale", issued_to_season: "Season ticket", cart: "Someone has it in a cart",
   boxoffice: "Held by the box office", closed: "The date itself isn't on sale", allocation: "Held in a non-public allocation",
   noprice: "Section isn't open for sale",
 };
@@ -183,7 +184,7 @@ let maps = [], D = null, cur = null, mode = store("mode") || "status", tab = "ac
 let filt = new Set(["released", "sold", "co"]), shown = "", at = null, picked = null, playing = null, loadSeq = 0;
 const AVAIL = [[100, "100+", "#075c38"], [50, "50+", "#0b8350"], [25, "25+", "#2fae74"], [10, "10+", "#6cc99c"], [1, "1+", "#a6dfc3"], [0, "None", "#d3d9e0"]];
 const PRICE = ["#84b9f3", "#519ced", "#257de0", "#1b64be", "#1757ac", "#0f4a96", "#0e3d7e"], DIM = "#e4e8ed";
-let together = 0, secSel = null, find = "", tiers = [], runs = [], fitMemo = {};
+let sortBy = {k: "not", up: false}, together = 0, secSel = null, find = "", tiers = [], runs = [], fitMemo = {};
 let V = {k: 1, x: 0, y: 0}, B = null, size = 5, grid = null, bySec = {}, timer = null, raf = 0, sel = null, over = null;
 
 function store(k, v) { try { if (v === undefined) return localStorage.getItem("seatmap." + k); localStorage.setItem("seatmap." + k, v); } catch (e) { return null; } }
@@ -238,6 +239,12 @@ $("remove").onclick = async () => {
 };
 
 /* ---------- one map ---------- */
+/* Ticketmaster marks a taken seat "booked" (website orders) or "issued". Issued seats get their own letter, on this page only. */
+const isIssued = i => D.source === "tm" && /^issued/.test(D.tag_names[D.tags[i]] || "");
+const dress = s => D.source === "tm" ? s.replace(/S/g, (_, i) => isIssued(i) ? "I" : "S") : s;
+const kindOf = (c, i) => c[2] === "offline" && isIssued(i) ? "issued" : c[2];
+const netSold = (c, i) => isIssued(i) ? 0 : (c[4] === "S") - (c[3] === "S");
+function soldSince(h) { const t = Date.now() - h * 36e5; let n = 0; for (const c of D.changes) if (+new Date(c[1]) >= t) for (const i of c[5]) n += netSold(c, i); return n; }
 async function open(id) {
   const seq = ++loadSeq; clearTimeout(timer); stop();
   cur = id; at = null; picked = null; over = null; if (!D || D.id !== id) { sel = secSel = null; find = ""; hidden.clear(); } history.replaceState(0, "", "/seatmap?id=" + encodeURIComponent(id));
@@ -245,7 +252,7 @@ async function open(id) {
   try {
     const j = await api("/api/seatmap/map?id=" + encodeURIComponent(id));
     if (seq !== loadSeq) return;
-    D = j; shown = D.state; if (sel !== null && sel >= D.layout.length) sel = null; geometry(); $("view").hidden = false; resize(); fit(); render();
+    D = j; shown = dress(D.state); if (sel !== null && sel >= D.layout.length) sel = null; geometry(); $("view").hidden = false; resize(); fit(); render();
   } catch (e) { if (seq === loadSeq) say(e.message, true); }
   if (seq === loadSeq) schedule();
 }
@@ -259,7 +266,7 @@ async function refresh() {
     if (seq !== loadSeq) return;
     if (j.seats_n !== D.layout.length - (D.state.match(/X/g) || []).length || (!D.baseline_at && j.baseline_at)) return open(id);
     const add = j.changes; delete j.changes; Object.assign(D, j); D.changes.push(...add);
-    if (at === null) shown = D.state;
+    if (at === null) shown = dress(D.state);
     head(); tiles(); if (add.length) { keys(); side(); charts(); draw(); card(); }
     loadList();
   } catch (e) { $("fresh").textContent = "Can't reach the server"; $("fresh").className = "err"; }
@@ -275,7 +282,7 @@ function head() {
   $("overlay").hidden = !!D.layout.length;
   $("overlay").textContent = D.baseline_at ? "This date has no numbered seats, only standing areas or boxes. See the tab on the right." : D.last_error ? "Couldn't read this map yet. It will keep trying." : "Reading every seat for the first time…";
 }
-function tally(s) { const c = {A: 0, C: 0, S: 0, H: 0, P: 0, U: 0}; for (const x of s) if (x !== "X") c[x]++; return c; }
+function tally(s) { const c = {A: 0, C: 0, S: 0, I: 0, H: 0, P: 0, U: 0}; for (const x of s) if (x !== "X") c[x]++; return c; }
 function tiles() {
   const c = tally(shown), n = Object.values(c).reduce((a, b) => a + b), rel = c.A + c.C + c.S, un = c.H + c.P;
   const t = (l, v, s) => `<div class="panel tile"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${s}</div></div>`;
@@ -283,8 +290,9 @@ function tiles() {
   if (c.U) h += t("Released since added", num(D.baseline ? rel : 0), "on sale, in carts or sold") + t("Unknown", num(c.U), "sold or never released");
   else h += t("Released", num(rel), pct(rel, n) + " of the venue") + t("Not released", num(un), pct(un, n) + " of the venue");
   h += t("On sale now", num(c.A), c.C + " in carts") + t(c.U ? "Sold since added" : "Sold", num(c.S), c.U ? "inferred" : pct(c.S, rel) + " of released");
+  if (c.I) h += t("Ticket issued", num(c.I), pct(c.I, n) + " of the venue");
   if (c.P) h += t("Pulled back", num(c.P), "were on sale");
-  h += t("Sold, last hour", num(D.sold["1h"]), num(D.sold["24h"]) + " in 24h · " + num(D.sold["7d"]) + " in 7d");
+  h += t("Sold, last hour", num(soldSince(1)), num(soldSince(24)) + " in 24h · " + num(soldSince(168)) + " in 7d");
   $("tiles").innerHTML = h;
 }
 
@@ -362,6 +370,7 @@ function shape(c, s, x, y, r, col) { /* carts have a hole, pulled seats a cross:
   c.fillStyle = col || stateName(s).color; c.beginPath(); c.arc(x, y, r, 0, 7); c.fill();
   if (col || r < 3 || mode === "released") return;
   if (s === "C") { c.fillStyle = "#fff"; c.beginPath(); c.arc(x, y, r * .42, 0, 7); c.fill(); }
+  if (s === "I") c.fillStyle = "#fff", c.fillRect(x - r * .55, y - r * .16, r * 1.1, r * .32);
   if (s === "P") { const q = r * .5; c.strokeStyle = "#fff"; c.lineWidth = Math.max(1, r * .25); c.beginPath(); c.moveTo(x - q, y - q); c.lineTo(x + q, y + q); c.moveTo(x + q, y - q); c.lineTo(x - q, y + q); c.stroke(); }
 }
 function paint() {
@@ -387,7 +396,7 @@ function paint() {
     let col = null, off = together && !ok[i];
     if (mode === "price") { const t = tierOf(i); off ||= hidden.has(t) || any && st !== "A"; col = t < 0 ? "#c4ccd5" : tiers[t].color; }
     else off ||= hidden.has(mode === "status" ? st : relOf(st));
-    dots.push([off ? 0 : "UHSCPA".indexOf(st) + 1, x, y, st, off ? DIM : col]);
+    dots.push([off ? 0 : "UHISCPA".indexOf(st) + 1, x, y, st, off ? DIM : col]);
   }
   dots.sort((a, b) => a[0] - b[0]); cx.globalAlpha = hot ? .22 : 1;
   for (const [, x, y, st, col] of dots) if (r < 3) { cx.fillStyle = col || stateName(st).color; cx.fillRect(x - r, y - r, r * 2, r * 2); } else shape(cx, st, x, y, r, col);
@@ -397,7 +406,7 @@ function paint() {
     const x = L[i][3] * V.k + V.x, y = L[i][4] * V.k + V.y, q = Math.max(r, 4.5); shape(cx, shown[i], x, y, q);
     cx.lineWidth = i === sel ? 5 : 3; cx.strokeStyle = "#fff"; cx.beginPath(); cx.arc(x, y, q + 2, 0, 7); cx.stroke(); cx.lineWidth = i === sel ? 2.5 : 1.5; cx.strokeStyle = "#24292f"; cx.stroke(); }
   if (size * V.k > 24 && mode !== "section") { cx.fillStyle = "#fff"; cx.font = Math.min(12, size * V.k * .36) + "px system-ui"; cx.textAlign = "center"; cx.textBaseline = "middle";
-    L.forEach((s, i) => { if (s[3] === null || !"ASC".includes(shown[i]) || shown[i] === "C" && mode === "status" || together && !ok[i] || mode === "price" && any && shown[i] !== "A" || hidden.has(mode === "price" ? tierOf(i) : mode === "status" ? shown[i] : relOf(shown[i]))) return; const x = s[3] * V.k + V.x, y = s[4] * V.k + V.y; if (x > 0 && y > 0 && x < w && y < h) cx.fillText(s[2], x, y); }); }
+    L.forEach((s, i) => { if (s[3] === null || !"ASC".includes(shown[i]) && !(shown[i] === "I" && mode !== "status") || shown[i] === "C" && mode === "status" || together && !ok[i] || mode === "price" && any && shown[i] !== "A" || hidden.has(mode === "price" ? tierOf(i) : mode === "status" ? shown[i] : relOf(shown[i]))) return; const x = s[3] * V.k + V.x, y = s[4] * V.k + V.y; if (x > 0 && y > 0 && x < w && y < h) cx.fillText(s[2], x, y); }); }
   cx.font = "600 12px system-ui"; cx.textAlign = "center"; cx.textBaseline = "middle"; cx.lineWidth = 4; cx.lineJoin = "round";
   if (size * V.k < 16 || mode === "section") for (const [c, b] of Object.entries(bySec)) {
     if (b.x1 < b.x0 || Math.max(b.x1 - b.x0, b.y1 - b.y0) * V.k < 52) continue;
@@ -422,7 +431,12 @@ function hit(e) {
 }
 function zoom(f, x = cv.clientWidth / 2, y = cv.clientHeight / 2) { const k = Math.min(Math.max(V.k * f, .02), 60 / size); V.x = x - (x - V.x) * k / V.k; V.y = y - (y - V.y) * k / V.k; V.k = k; draw(); }
 const pts = new Map(); let pinch = 0, moved = 0;
-cv.addEventListener("wheel", e => { e.preventDefault(); const r = cv.getBoundingClientRect(); zoom(Math.exp(-e.deltaY * .0016), e.clientX - r.left, e.clientY - r.top); }, {passive: false});
+/* wheel anywhere over the map zooms at the pointer: about 1.4x a notch. Some mice and browsers count in lines or pages, and a trackpad pinch sends tiny steps. */
+$("stage").addEventListener("wheel", e => {
+  const box = e.target.closest(".log, .rows"); if (box && box.scrollHeight > box.clientHeight) return; /* let long details scroll */
+  e.preventDefault(); if (!D) return; const r = cv.getBoundingClientRect(), dy = (e.deltaY || (e.shiftKey ? e.deltaX : 0)) * [1, 33, 100][e.deltaMode];
+  $("tip").hidden = true; zoom(Math.exp(-Math.max(-150, Math.min(150, dy)) * (e.ctrlKey && Math.abs(dy) < 40 ? .012 : .0034)), e.clientX - r.left, e.clientY - r.top);
+}, {passive: false});
 cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); moved = 0; pinch = 0; };
 cv.onpointerup = cv.onpointercancel = e => { pts.delete(e.pointerId); pinch = 0; if (e.type === "pointerup" && moved < (e.pointerType === "touch" ? 12 : 5) && D) { const i = hit(e); $("tip").hidden = true; over = null; if (i === null) { picked = null; side(); } if (mode === "section") return openSec(i === null ? null : D.layout[i][0]); choose(i, e); } };
 cv.onpointermove = e => {
@@ -462,7 +476,7 @@ function choose(i, e) {
   }
   draw();
 }
-function counts(c) { const n = {A: 0, C: 0, S: 0, H: 0, P: 0, U: 0}; for (const i of bySec[c].i) n[shown[i]]++; return n; }
+function counts(c) { const n = {A: 0, C: 0, S: 0, I: 0, H: 0, P: 0, U: 0}; for (const i of bySec[c].i) n[shown[i]]++; return n; }
 function openSec(c, zoomTo) { secSel = c; sel = null; card(); if (c !== null && zoomTo) { picked = null; const q = bySec[c]; if (q.x1 >= q.x0) fit(q, 60); } draw(); }
 function secTip(e, c) {
   const t = $("tip"); if (c === null || e.pointerType === "touch" || c === secSel) { t.hidden = true; return; }
@@ -476,7 +490,7 @@ function secCard(c) {
   for (const i of b.i) if (ok[i]) { const g = D.source === "kupat" ? (D.prices[D.tag_names[D.tags[i]]] || {}).name || "" : "", k = g + "|" + (price(i) || ""); by[k] = (by[k] || 0) + 1; }
   const line = (l, v) => `<div><span>${l}</span><span>${v}</span></div>`;
   el.innerHTML = `<button class="x" data-s="x" aria-label="Close section details">×</button><b dir="auto">${esc(secName(c))}</b>${num(n.A)} of ${num(b.i.length)} seats on sale
-    <div class="rows">${n.C ? line("In carts", num(n.C)) : ""}${line(unk ? "Sold since added" : "Sold", num(n.S))}${unk ? line("Unknown", num(n.U)) : ""}${n.H + n.P || !unk ? line("Not released", num(n.H + n.P)) : ""}</div>
+    <div class="rows">${n.C ? line("In carts", num(n.C)) : ""}${line(unk ? "Sold since added" : "Sold", num(n.S))}${n.I ? line("Ticket issued", num(n.I)) : ""}${unk ? line("Unknown", num(n.U)) : ""}${n.H + n.P || !unk ? line("Not released", num(n.H + n.P)) : ""}</div>
     ${n.A ? `<div class="rows"><strong>${together ? "On sale, " + (together === 1 ? "singles" : together + "+ together") : "On sale by price"}</strong>${Object.entries(by).sort((x, y) => +x[0].split("|").pop() - +y[0].split("|").pop()).map(([k, v]) => { const q = k.lastIndexOf("|"), p = k.slice(q + 1); return line(`<bdi>${esc(k.slice(0, q))}</bdi> ${p ? "₪" + num(p) : "No price listed"}`, num(v)); }).join("") || line("None", 0)}</div>` : ""}
     ${mode === "section" ? `<button class="go" data-s="seats">Show the seats</button>` : ""}`;
   el.hidden = false;
@@ -487,7 +501,7 @@ function card() {
   const s = D.layout[sel], st = shown[sel], tag = at === null && D.source === "tm" ? TAGS[D.tag_names[D.tags[sel]]] : "", pr = price(sel), lim = at === null ? Infinity : at;
   const log = D.changes.filter(q => +new Date(q[1]) <= lim && q[5].includes(sel)).reverse(), was = document.activeElement?.dataset?.s;
   c.innerHTML = `<button class="x" data-s="x" aria-label="Close seat details">×</button><b dir="auto">${esc(secName(s[0]))}</b>Row ${esc(s[1])} · ${esc(seatNo(s))}${pr ? " · ₪" + num(pr) : ""}<br><span class="dot" style="background:${ST[st].color}"></span>${ST[st].name}${tag && st !== "A" ? " · " + tag : ""}
-    <div class="log">${log.length ? log.map(q => `${when(q[1])} ${KIND[q[2]][0].toLowerCase()}`).join("<br>") + "<br>" : ""}${D.baseline_at && ST[D.baseline[sel]] ? `${when(D.baseline_at)} tracking began: ${ST[D.baseline[sel]].name.toLowerCase()}` : ""}</div>
+    <div class="log">${log.length ? log.map(q => `${when(q[1])} ${KIND[kindOf(q, sel)][0].toLowerCase()}`).join("<br>") + "<br>" : ""}${D.baseline_at && ST[D.baseline[sel]] ? `${when(D.baseline_at)} tracking began: ${ST[D.baseline[sel]].name.toLowerCase()}` : ""}</div>
     <div class="step">${[["l", "←", "left"], ["r", "→", "right"], ["u", "↑", "up"], ["d", "↓", "down"]].map(([k, a, n]) => `<button data-s="${k}" aria-label="Next seat ${n}" ${step(k) === null ? "disabled" : ""}>${a}</button>`).join("")}</div>`;
   c.hidden = false; if (was) c.querySelector(`[data-s="${was}"]`)?.focus();
 }
@@ -496,7 +510,7 @@ function tip(e, i) {
   const t = $("tip"); if (i === null || e.pointerType === "touch") { t.hidden = true; return; }
   const s = D.layout[i], st = shown[i], tag = at === null && D.source === "tm" ? TAGS[D.tag_names[D.tags[i]]] : "", pr = price(i);
   const lim = at === null ? Infinity : at, log = D.changes.filter(c => +new Date(c[1]) <= lim && c[5].includes(i)).slice(-4).reverse();
-  t.innerHTML = `<b dir="auto">${esc(secName(s[0]))}</b> · row ${esc(s[1])} · ${esc(seatNo(s))}<br>${ST[st].name}${tag && st !== "A" ? " · " + tag : ""}${pr ? " · ₪" + num(pr) : ""}` + log.map(c => `<br><span style="opacity:.8">${when(c[1])} ${KIND[c[2]][0].toLowerCase()}</span>`).join("");
+  t.innerHTML = `<b dir="auto">${esc(secName(s[0]))}</b> · row ${esc(s[1])} · ${esc(seatNo(s))}<br>${ST[st].name}${tag && st !== "A" ? " · " + tag : ""}${pr ? " · ₪" + num(pr) : ""}` + log.map(c => `<br><span style="opacity:.8">${when(c[1])} ${KIND[kindOf(c, i)][0].toLowerCase()}</span>`).join("");
   t.hidden = false; t.style.left = Math.max(4, Math.min(e.clientX + 14, innerWidth - t.offsetWidth - 8)) + "px"; t.style.top = (e.clientY + 18 + t.offsetHeight > innerHeight ? e.clientY - t.offsetHeight - 10 : e.clientY + 18) + "px";
 }
 
@@ -519,7 +533,7 @@ function keys() {
     list = AVAIL.filter(a => n[a[1]]).map(a => [a[1], a[2], a[1]]);
   } else { for (const k in c) { const q = mode === "status" ? k : relOf(k); n[q] = (n[q] || 0) + c[k]; } const set = mode === "status" ? ST : REL; list = Object.keys(set).filter(k => n[k]).map(k => [k, null, set[k].name]); }
   $("keys").innerHTML = list.map(([k, col, name]) => `<button class="key" data-k="${k}" aria-pressed="${!hidden.has(k)}" title="Show or dim">${col ? `<i style="background:${col}"></i>` : `<canvas width="24" height="24"></canvas>`}${name}${mode === "section" ? ` · ${num(n[k])} section${n[k] === 1 ? "" : "s"}` : mode === "price" ? " · " + num(n[k]) + " seats" : " " + num(n[k])}</button>`).join("");
-  $("keys").querySelectorAll("button").forEach((b, z) => { const k = list[z][0]; if (!list[z][1]) shape(b.firstChild.getContext("2d"), mode === "status" ? k : {R: "S", N: "H", U: "U"}[k], 12, 12, 11); b.onclick = () => { hidden.has(k) ? hidden.delete(k) : hidden.add(k); b.setAttribute("aria-pressed", !hidden.has(k)); draw(); }; });
+  $("keys").querySelectorAll("button").forEach((b, z) => { const k = list[z][0]; if (!list[z][1]) shape(b.firstChild.getContext("2d"), mode === "status" ? k : {R: "S", N: "H", U: "U", I: "I"}[k], 12, 12, 11); b.onclick = () => { hidden.has(k) ? hidden.delete(k) : hidden.add(k); b.setAttribute("aria-pressed", !hidden.has(k)); draw(); }; });
   let hit = 0; for (const x of ok) hit += x; const g = fitMemo.groups;
   $("hint").textContent = [together ? `${num(hit)} of ${num(c.A)} seats on sale ${togetherText()}${together > 1 ? ` (${num(g)} group${g === 1 ? "" : "s"})` : ""}.` : "",
     mode === "price" ? any ? `Seats on sale, colored by price.${D.source === "tm" ? " Ticketmaster lists one starting price per section." : ""}` : "Nothing is on sale, so every seat is colored by the last price listed." : mode === "section" ? "Sections shaded by how many seats are on sale. Click one for details." : ""].filter(Boolean).join(" ");
@@ -528,7 +542,7 @@ function keys() {
 /* ---------- history ---------- */
 const t0 = () => +new Date(D.baseline_at || Date.now()), t1 = () => +new Date(D.last_ok_at || Date.now());
 function stateAt(t) { const s = D.baseline.split(""); for (const c of D.changes) { if (+new Date(c[1]) > t) break; for (const i of c[5]) s[i] = c[4]; } return s.join(""); }
-function goto(t) { at = t; shown = t === null ? D.state : stateAt(t); slider(); tiles(); keys(); if (tab === "sec") side(); draw(); card(); }
+function goto(t) { at = t; shown = dress(t === null ? D.state : stateAt(t)); slider(); tiles(); keys(); if (tab === "sec") side(); draw(); card(); }
 function slider() {
   const off = !D.changes.length; $("slider").disabled = $("play").disabled = off; $("live").hidden = at === null;
   if (at === null) $("slider").value = 1000;
@@ -561,10 +575,11 @@ function side() {
 }
 function activity() {
   const kinds = new Set(FILTERS.filter(f => filt.has(f[0])).flatMap(f => f[2])), sums = {}, rows = [];
-  for (const c of D.changes) sums[c[2]] = (sums[c[2]] || 0) + c[5].length;
-  for (let i = D.changes.length - 1; i >= 0 && rows.length < 250; i--) { const c = D.changes[i]; if (!kinds.has(c[2])) continue;
+  const list = D.changes.flatMap(c => { if (c[2] !== "offline") return [c]; const a = c[5].filter(isIssued), b = c[5].filter(i => !isIssued(i)); return [[...c.slice(0, 5), b], [c[0], c[1], "issued", c[3], c[4], a]].filter(x => x[5].length); });
+  for (const c of list) sums[c[2]] = (sums[c[2]] || 0) + c[5].length;
+  for (let i = list.length - 1; i >= 0 && rows.length < 250; i--) { const c = list[i]; if (!kinds.has(c[2])) continue;
     const l = rows[rows.length - 1]; /* one release or pull can be dozens of clusters: one line */
-    if (l && l.at === c[1] && l.kind === c[2] && ["released", "pulled", "bulk", "offline", "refund_held"].includes(c[2])) l.idx = l.idx.concat(c[5]); else rows.push({at: c[1], kind: c[2], idx: c[5]}); }
+    if (l && l.at === c[1] && l.kind === c[2] && ["released", "pulled", "bulk", "offline", "issued", "refund_held"].includes(c[2])) l.idx = l.idx.concat(c[5]); else rows.push({at: c[1], kind: c[2], idx: c[5]}); }
   $("side").innerHTML = `<div class="filters">${FILTERS.map(f => `<button class="chip" data-f="${f[0]}" aria-pressed="${filt.has(f[0])}">${f[1]} ${num(f[2].reduce((a, k) => a + (sums[k] || 0), 0))}</button>`).join("")}</div>` +
     (rows.length ? rows.map((r, n) => `<button class="act" data-n="${n}" aria-pressed="${picked === r.idx}"><span class="t">${when(r.at)}</span><span class="dot" style="background:${ST[KIND[r.kind][1]].color}"></span><b>${num(r.idx.length)}</b> ${KIND[r.kind][0].toLowerCase()}<span class="d">${place(r.idx)}</span></button>`).join("")
       : `<p class="muted">${D.baseline_at ? "Nothing of this kind has changed since tracking began " + when(D.baseline_at) + "." : "Waiting for the first read."}</p>`);
@@ -580,18 +595,22 @@ function sections() {
   if (!$("find")) {
     $("side").innerHTML = `<input class="find" id="find" type="search" placeholder="Search section" aria-label="Search section"><div id="secs"></div>`;
     $("find").value = find; $("find").oninput = e => { find = e.target.value; secTable(); };
-    $("secs").onclick = e => { const c = e.target.closest("[data-c]"); if (c) openSec(c.dataset.c, true); };
+    $("secs").onclick = e => { const c = e.target.closest("[data-c]"), s = e.target.closest("[data-sort]"); if (s) { const k = s.dataset.sort; sortBy = {k, up: sortBy.k === k ? !sortBy.up : k === "name"}; secTable(); $("secs").querySelector(`[data-sort="${k}"]`)?.focus(); } if (c) openSec(c.dataset.c, true); };
   }
   secTable();
 }
 function secTable() {
   const unk = shown.includes("U"), q = find.trim().toLowerCase(), end = at === null ? Date.now() : at, hot = {};
-  for (const c of D.changes) { const t = +new Date(c[1]); if (t > end || t < end - 864e5) continue; const g = (c[4] === "S") - (c[3] === "S"); if (g) for (const i of c[5]) { const b = D.layout[i][0]; hot[b] = (hot[b] || 0) + g; } }
+  for (const c of D.changes) { const t = +new Date(c[1]); if (t > end || t < end - 864e5) continue; for (const i of c[5]) { const b = D.layout[i][0]; hot[b] = (hot[b] || 0) + netSold(c, i); } }
   const fast = Object.entries(hot).filter(h => h[1] > 0 && bySec[h[0]]).sort((a, b) => b[1] - a[1]).slice(0, 4);
   const rows = Object.entries(bySec).filter(([c]) => !q || (secName(c) + " " + c).toLowerCase().includes(q)).map(([c, b]) => ({c, t: b.i.length, ...counts(c)}));
-  rows.sort((a, b) => (b.H + b.P) - (a.H + a.P) || b.A - a.A || secName(a.c).localeCompare(secName(b.c), "he", {numeric: true}));
+  const val = {name: r => secName(r.c), rel: r => r.A + r.C + r.S, not: r => r.H + r.P + r.U, sold: r => r.S + r.C, iss: r => r.I, sale: r => r.A}, by = val[sortBy.k] || val.not, dir = sortBy.up ? 1 : -1;
+  const names = (a, b) => secName(a.c).localeCompare(secName(b.c), "he", {numeric: true});
+  rows.sort((a, b) => sortBy.k === "name" ? names(a, b) * dir : (by(a) - by(b)) * dir || names(a, b));
+  const cols = [["name", "Section"], ...(unk ? [] : [["rel", "Released"]]), ["not", unk ? "Unknown" : "Not released"], ["sold", "Sold"], ...(shown.includes("I") ? [["iss", "Issued"]] : []), ["sale", "On sale"]];
+  const head = cols.map(([k, n]) => { const on = sortBy.k === k; return `<th ${on ? `aria-sort="${sortBy.up ? "ascending" : "descending"}"` : ""}><button data-sort="${k}" title="Sort by ${n.toLowerCase()}">${n} <span>${on && sortBy.up ? "▲" : "▼"}</span></button></th>`; }).join("");
   $("secs").innerHTML = (fast.length && !q ? `<div class="muted">Selling fastest, last 24 hours</div><div class="filters">${fast.map(([c, n]) => `<button class="chip" data-c="${esc(c)}"><bdi>${esc(secName(c))}</bdi> · ${num(n)}</button>`).join("")}</div>` : "") +
-    (rows.length ? `<table><thead><tr><th>Section</th><th>Seats</th><th>On sale</th><th>Sold</th><th>${unk ? "Unknown" : "Not released"}</th>${unk ? "" : "<th>Released</th>"}</tr></thead><tbody>${rows.map(r => `<tr><td><button data-c="${esc(r.c)}" dir="auto">${esc(secName(r.c))}</button></td><td>${num(r.t)}</td><td>${num(r.A)}</td><td>${num(r.S + r.C)}</td><td>${num(unk ? r.U + r.H + r.P : r.H + r.P)}</td>${unk ? "" : `<td>${pct(r.A + r.C + r.S, r.t)}</td>`}</tr>`).join("")}</tbody></table>` : `<p class="muted">No section matches.</p>`);
+    (rows.length ? `<table><thead><tr>${head}</tr></thead><tbody>${rows.map(r => `<tr>${cols.map(([k]) => k === "name" ? `<td><button data-c="${esc(r.c)}" dir="auto">${esc(secName(r.c))}</button><br><span class="muted">${num(r.t)} seats</span></td>` : `<td>${num(val[k](r))}</td>`).join("")}</tr>`).join("")}</tbody></table>` : `<p class="muted">No section matches.</p>`);
 }
 function standing() {
   const tm = D.source === "tm";
@@ -601,7 +620,7 @@ function standing() {
 /* ---------- charts: three measures of very different size, so three axes ---------- */
 function charts() {
   const S = D.series.map(p => ({t: +new Date(p.at), p})); if (D.counts && D.last_ok_at) S.push({t: +new Date(D.last_ok_at), p: D.counts});
-  const unk = (D.state || "").includes("U"), C = [["On sale", p => p.A, ST.A.color], [unk ? "Sold since added" : "Sold", p => p.S, ST.S.color], unk ? ["Pulled back", p => p.P, ST.P.color] : ["Not released", p => p.H + p.P, "#7d8894"]];
+  const unk = (D.state || "").includes("U"), C = [["On sale", p => p.A, ST.A.color], [unk ? "Sold since added" : D.source === "tm" ? "Sold or issued" : "Sold", p => p.S, ST.S.color], unk ? ["Pulled back", p => p.P, ST.P.color] : ["Not released", p => p.H + p.P, "#7d8894"]];
   $("charts").innerHTML = C.map(([n]) => `<div class="panel"><h3>${n}</h3><svg viewBox="0 0 400 96" preserveAspectRatio="none" role="img" aria-label="${n} over time"></svg><div class="muted"></div></div>`).join("");
   [...$("charts").children].forEach((el, k) => {
     const f = C[k][1], v = S.map(s => f(s.p) || 0), svg = el.children[1], cap = el.children[2];
@@ -620,7 +639,7 @@ function notes() {
   $("notes").innerHTML = (D.source === "tm" ? [
     `Ticketmaster publishes the status of every seat, so sold, in a cart and held are read directly, about every ${every.tm || 10} seconds.`,
     "“Not released” means unsold but not offered to the public: a section that isn't open yet, a held allocation, or box office seats.",
-    "“Sold” includes tickets issued outside the website, such as invitations and season seats.",
+    "“Sold” means Ticketmaster marks the seat booked, which is what a website order becomes. “Ticket issued” is its other mark for a taken seat. Almost none of those were on sale first when we watched it happen, so they are most likely handed out by the organiser: invitations, sponsors, season seats. Ticketmaster doesn't say who got them, so they are not counted as sold or as released.",
     `“Bulk move to sold” is ${r.bulk} or more neighbouring seats going from on sale to sold in one read without being in a cart. That's the organiser, not a buyer.`,
     "Seat numbers with # are Ticketmaster's internal ids. It doesn't publish the number printed on the ticket.",
     (D.bent ? "Ticketmaster lists sections as straight blocks. The curve is worked out from how much each section widens toward the back, so it is close to the real room but not exact." : "Sections are drawn where Ticketmaster's seat data puts them.")
