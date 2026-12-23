@@ -87,6 +87,14 @@
   td button { border: 0; padding: 0; background: none; color: var(--accent); text-align: start; }
   .charts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
   .charts .panel { padding: 10px 12px; } .charts svg { width: 100%; height: 96px; display: block; }
+  .left { margin-top: 12px; padding: 12px 14px; }
+  .left .row { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+  .left h3 { margin: 0; } .left input { flex: 0 1 300px; min-width: 0; padding: 6px 10px; border: 1px solid var(--line-2); border-radius: 6px; }
+  .left .hits { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; max-height: 190px; overflow-y: auto; }
+  .left .hits button { text-align: left; padding: 6px 10px; } .left .hits b { display: block; }
+  .left .plot { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 8px; margin-top: 10px; font-size: 12px; color: var(--muted); }
+  .left .ys { display: flex; flex-direction: column; justify-content: space-between; text-align: right; } .left .xs { grid-column: 2; display: flex; justify-content: space-between; }
+  .left svg { width: 100%; height: 150px; display: block; } .left p { margin: 8px 0 0; }
   .notes { margin-top: 12px; padding: 10px 14px; } .notes summary { cursor: pointer; font-weight: 600; }
   .notes li { margin: 4px 0; max-width: 90ch; }
   .err { color: var(--red); }
@@ -160,6 +168,12 @@
     </div>
     <div class="charts" id="charts"></div>
     <details class="panel notes"><summary>How seats are classified</summary><ul id="notes"></ul></details>
+  </section>
+  <section class="panel left" aria-label="Kupat tickets left">
+    <div class="row"><h3>Kupat tickets left over time</h3><input type="search" id="leftQ" placeholder="Find any Kupat show, venue or date" aria-label="Find any Kupat show"></div>
+    <div class="hits" id="leftHits" hidden></div>
+    <div id="leftBox"></div>
+    <p class="muted">Kupat's own count for the whole show, read about once an hour, also for shows you don't track. It falls when tickets sell or are pulled and rises when more are released or returned, so a drop isn't always a sale.</p>
   </section>
 </main>
 <div id="tip" hidden></div>
@@ -271,7 +285,7 @@ async function open(id) {
   try {
     const j = await api("/api/seatmap/map?id=" + encodeURIComponent(id));
     if (seq !== loadSeq) return;
-    D = j; shown = dress(D.state); if (sel !== null && sel >= D.layout.length) sel = null; geometry(); $("view").hidden = false; resize(); fit(); render();
+    D = j; shown = dress(D.state); if (sel !== null && sel >= D.layout.length) sel = null; geometry(); if (D.source === "kupat") leftShow(D.event_code + "/" + D.perf_code); $("view").hidden = false; resize(); fit(); render();
   } catch (e) { if (seq === loadSeq) say(e.message, true); }
   if (seq === loadSeq) schedule();
 }
@@ -652,6 +666,36 @@ function charts() {
     svg.onpointermove = e => { const r = svg.getBoundingClientRect(), t = a + ((e.clientX - r.left) / r.width * 400 - 4) / 392 * (b - a); let i = 0; while (i < S.length - 1 && S[i + 1].t <= t) i++; svg.lastChild.setAttribute("d", `M${X(Math.min(b, Math.max(a, t)))} 4V88`); cap.textContent = `${num(v[i])} at ${when(S[i].t)}`; };
     svg.onpointerleave = () => { svg.lastChild.setAttribute("d", ""); cap.textContent = base; };
   });
+}
+/* ---------- Kupat tickets left, any show ---------- */
+let leftId = null, leftSeq = 0, leftWait = null;
+async function leftFind() {
+  const q = $("leftQ").value.trim(), seq = ++leftSeq;
+  if (!q) { $("leftHits").hidden = true; return; }
+  try {
+    const j = await api("/api/seatmap/left?q=" + encodeURIComponent(q));
+    if (seq !== leftSeq) return;
+    $("leftHits").hidden = false;
+    $("leftHits").innerHTML = j.shows.map(s => `<button data-id="${esc(s.event_code + "/" + s.perf_code)}"><b dir="auto">${esc(s.name)}</b><span class="muted">${esc(s.date_text)} · <bdi>${esc(s.venue)}</bdi>${s.past ? " · over" : s.available === null ? "" : " · " + num(s.available) + " left"}</span></button>`).join("") || '<span class="muted">No Kupat show with saved history matches.</span>';
+  } catch (e) { if (seq === leftSeq) { $("leftHits").hidden = false; $("leftHits").textContent = e.message; } }
+}
+$("leftQ").oninput = () => { clearTimeout(leftWait); leftWait = setTimeout(leftFind, 250); };
+$("leftHits").onclick = e => { const b = e.target.closest("button"); if (b) { $("leftQ").value = ""; $("leftHits").hidden = true; leftSeq++; leftShow(b.dataset.id); } };
+async function leftShow(id) {
+  leftId = id; let j;
+  try { j = await api("/api/seatmap/left?id=" + encodeURIComponent(id)); } catch (e) { j = {err: e.message}; }
+  if (leftId !== id) return;
+  const S = (j.series || []).map(([t, v]) => ({t: +new Date(t), iso: t, v})), box = $("leftBox");
+  const head = j.show ? `<p><b dir="auto">${esc(j.show.name)}</b> <span class="muted">${esc(j.show.date_text)} · <bdi>${esc(j.show.venue)}</bdi></span></p>` : "";
+  if (S.length < 2) { box.innerHTML = head + `<p class="muted">${j.err ? esc(j.err) : S.length ? `${num(S[0].v)} left at ${when(S[0].iso)}. A line appears after the next reading.` : "No tickets-left readings saved for this show yet. New shows get their first one within about an hour."}</p>`; return; }
+  const vs = S.map(s => s.v), min = Math.min(...vs), max = Math.max(...vs), lo = min === max ? Math.max(0, min - 1) : min, hi = min === max ? max + 1 : max;
+  const a = S[0].t, b = Math.max(S[S.length - 1].t, a + 1), X = t => (t - a) / (b - a) * 400, Y = q => 146 - (q - lo) / (hi - lo) * 142;
+  let d = `M0 ${Y(vs[0])}`; for (let i = 1; i < S.length; i++) d += `H${X(S[i].t)}V${Y(vs[i])}`;
+  const end = S[S.length - 1], base = `${num(vs[0])} at ${when(S[0].iso)} → ${num(end.v)} at ${when(end.iso)} · highest ${num(max)}, lowest ${num(min)}`;
+  box.innerHTML = head + `<p id="leftCap"></p><div class="plot"><div class="ys"><span>${num(hi)}</span><span>${num(lo)}</span></div><svg viewBox="0 0 400 150" preserveAspectRatio="none" role="img" aria-label="Tickets left over time"><path d="M0 146H400" stroke="#e3e7ec" vector-effect="non-scaling-stroke"/><path d="${d}" fill="none" stroke="#0969da" stroke-width="2" vector-effect="non-scaling-stroke"/><path stroke="#667079" vector-effect="non-scaling-stroke"/></svg><div class="xs"><span>${fDay.format(a)}</span><span>${fDay.format(b)}</span></div></div>`;
+  const svg = box.querySelector("svg"), cap = $("leftCap"); cap.textContent = base;
+  svg.onpointermove = e => { const r = svg.getBoundingClientRect(), t = a + Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * (b - a); let i = 0; while (i < S.length - 1 && S[i + 1].t <= t) i++; svg.lastChild.setAttribute("d", `M${X(t)} 0V146`); cap.textContent = `${num(vs[i])} left at ${when(new Date(t))}`; };
+  svg.onpointerleave = () => { svg.lastChild.setAttribute("d", ""); cap.textContent = base; };
 }
 function notes() {
   const r = D.rules;
