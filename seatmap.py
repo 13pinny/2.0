@@ -46,7 +46,9 @@ and row. At Menorah grid row 1 is printed row 18. Always join to the seatplan
 on (section, x, y) and take the labels from there.
 
 Seat positions: TM `getBlockJson/{ev}/{perf}/{block}` (paper.js JSON, venue-wide
-coordinates, one call per block, fetched once). Kupat: the seatplan, using the
+coordinates, one call per block, fetched once). Those are straight upright
+blocks; seatmap_shape.py bends them into the room's shape and estimates the
+stage when the page asks, and the stored positions stay as published. Kupat: the seatplan, using the
 same formula as the site's own renderer.
 
 A failed or suspicious read raises and leaves the stored state alone.
@@ -69,6 +71,7 @@ from zoneinfo import ZoneInfo
 
 import db
 import kupat
+import seatmap_shape
 import ticketmaster as tm
 
 BULK_SEATS = int(os.getenv("KARTIS_SEATMAP_BULK_SEATS") or 13)
@@ -761,6 +764,26 @@ def windows(mid):
             for k, h in (("1h", 1), ("24h", 24), ("7d", 168))}
 
 
+_shape_cache = {}
+
+
+def _shaped(row):
+    """(layout rows for the page, stage, bent). Display only: see seatmap_shape."""
+    layout = row["layout"]
+    if row["source"] != "tm" or not layout:
+        return [s[:5] for s in layout], None, None
+    hit = _shape_cache.get(row["id"])
+    if not hit or hit[0] != len(layout):
+        try:
+            hit = (len(layout), *seatmap_shape.shape(layout))
+        except Exception as e:                      # the plain map beats no map
+            print(f"[seatmap] {row['id']} shape: {type(e).__name__}: {e}")
+            hit = (len(layout), [(s[3], s[4]) if s[3] is not None else None for s in layout], None, None)
+        _shape_cache[row["id"]] = hit
+    _n, pos, stage, bent = hit
+    return [[*s[:3], *(p or (None, None))] for s, p in zip(layout, pos)], stage, bent
+
+
 def detail(mid):
     row = db.seatmap_get(mid)
     if not row:
@@ -770,7 +793,8 @@ def detail(mid):
     tags = row["tags"] or []
     names = sorted(set(tags))
     pos = {t: i for i, t in enumerate(names)}
-    out.update(layout=[s[:5] for s in row["layout"]], state=row["state"] or "",
+    layout, stage, bent = _shaped(row)
+    out.update(layout=layout, stage=stage, bent=bent, state=row["state"] or "",
                baseline=row["baseline"] or "", tag_names=names, tags=[pos[t] for t in tags],
                blocks=m.get("blocks") or {}, prices=m.get("prices") or {},
                standing=m.get("standing") or [], avail=m.get("avail"),
