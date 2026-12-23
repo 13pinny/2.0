@@ -57,20 +57,35 @@
   h2 { font-size: 13px; letter-spacing: 2px; text-transform: uppercase; margin: 28px 0 10px; color: var(--text); display: flex; align-items: baseline; gap: 12px; }
   h2:first-of-type { margin-top: 0; }
   h2 .count { color: var(--muted); font-weight: 400; font-size: 11px; }
-  .arb-tick { display: inline-flex; align-items: center; gap: 3px; margin-left: 6px; font-size: 9px; letter-spacing: 1px; color: var(--muted); cursor: pointer; }
-  .arb-tick input { margin: 0; accent-color: var(--purple); cursor: pointer; }
-  .arb-tick.on { color: var(--purple); font-weight: 600; }
-  #arb-split { font-size: 12px; color: var(--muted); margin: -4px 0 12px; }
-  #arb-suggest { border: 1px solid var(--purple); margin: 0 0 16px; padding: 10px 14px; background: var(--bg-2); font-size: 12px; }
-  #arb-suggest .head { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
-  #arb-suggest .head b { color: var(--purple); }
-  #arb-suggest .item { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; padding: 8px 0; border-top: 1px solid var(--line); }
-  #arb-suggest .item > div { flex: 1 1 240px; }
-  #arb-suggest .item > .acts { flex: 0 0 auto; }
+  .arb-tick { margin-left: 6px; font-size: 9px; letter-spacing: 1px; color: var(--muted); opacity: .55; cursor: pointer; position: relative; }
+  .arb-tick input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+  .arb-tick:hover, .arb-tick:focus-within { opacity: 1; text-decoration: underline; }
+  .arb-tick.on { color: var(--purple); font-weight: 600; opacity: 1; }
+  .pop-wrap { position: relative; display: inline-flex; }
+  .pop { display: none; position: absolute; top: calc(100% + 6px); left: 0; background: var(--bg-2); border: 1px solid var(--line-2); box-shadow: 0 10px 28px rgba(0,0,0,0.18); padding: 12px; font-size: 12px; max-width: calc(100vw - 100px); }
+  .pop.open { display: block; }
+  .bar.pop-open { z-index: 6; }
+  #range-pills .pill { padding: 5px 8px; letter-spacing: 1px; }
+  #cal-pop { width: 266px; }
+  #cal-pop .cal-head { display: flex; align-items: center; gap: 4px; margin-bottom: 8px; }
+  #cal-pop .cal-head b { flex: 1; text-align: center; }
+  #cal-pop button { font-family: inherit; font-size: 12px; color: var(--text); background: none; border: 0; height: 32px; min-width: 32px; padding: 0; cursor: pointer; font-variant-numeric: tabular-nums; }
+  #cal-pop button:hover { background: var(--bg-3); }
+  #cal-pop .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); row-gap: 2px; text-align: center; }
+  #cal-pop .cal-grid span { font-size: 10px; color: var(--muted); padding: 4px 0; }
+  #cal-pop .cal-grid button.today { color: var(--accent); font-weight: 700; }
+  #cal-pop .cal-grid button.in { background: rgba(9,105,218,0.12); }
+  #cal-pop .cal-grid button.end { background: var(--accent); color: #fff; }
+  #cal-pop .cal-hint { margin-top: 8px; font-size: 11px; color: var(--muted); }
+  #arb-pop { width: 420px; max-height: 60vh; overflow-y: auto; }
+  #arb-split { color: var(--muted); margin-top: 10px; line-height: 1.6; }
+  #arb-split b { color: var(--text); }
+  #arb-suggest .head { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
+  #arb-suggest .item { padding: 8px 0; border-top: 1px solid var(--line); margin-top: 8px; line-height: 1.5; }
+  #arb-suggest .acts { margin-top: 6px; }
   #arb-suggest .warn { color: var(--amber); }
   #arb-suggest button { font-family: inherit; font-size: 11px; padding: 5px 10px; background: var(--bg-3); color: var(--text); border: 1px solid var(--line); cursor: pointer; }
   #arb-suggest button.yes { color: var(--purple); border-color: var(--purple); }
-  #arb-split b { color: var(--text); }
   .pill-bar { display: flex; gap: 4px; margin-bottom: 12px; }
   .pill-bar .pill { font-family: inherit; font-size: 10px; letter-spacing: 1.5px; padding: 5px 12px; border: 1px solid var(--line); background: var(--bg-2); color: var(--muted); cursor: pointer; text-transform: uppercase; }
   .profit-foot { margin-top: 30px; padding-top: 16px; border-top: 1px solid var(--line); text-align: right; }
@@ -207,20 +222,22 @@
       <button type="button" class="pill active" data-basis="sale">Sale date</button>
       <button type="button" class="pill" data-basis="event">Event date</button>
     </div>
-    <div class="pill-bar" id="range-pills" style="margin:0;">
-      <button type="button" class="pill" data-range="3">Last 3</button>
-      <button type="button" class="pill" data-range="7">Last 7</button>
-      <button type="button" class="pill" data-range="14">Last 14</button>
-      <button type="button" class="pill" data-range="30">Last 30</button>
-      <button type="button" class="pill" data-range="ytd">YTD</button>
+    <div class="pill-bar" id="range-pills" style="margin:0;flex-wrap:wrap;">
+      <button type="button" class="pill" data-range="1">Today</button>
+      <button type="button" class="pill" data-range="3">3 days</button>
+      <button type="button" class="pill" data-range="7">7 days</button>
+      <button type="button" class="pill" data-range="14">14 days</button>
+      <button type="button" class="pill" data-range="1m">1 month</button>
+      <button type="button" class="pill" data-range="3m">3 months</button>
+      <button type="button" class="pill" data-range="6m">6 months</button>
+      <button type="button" class="pill" data-range="12m">12 months</button>
+      <button type="button" class="pill" data-range="ytd">This year</button>
       <button type="button" class="pill active" data-range="all">All time</button>
-      <button type="button" class="pill" data-range="custom">Custom</button>
+      <span class="pop-wrap">
+        <button type="button" class="pill" data-range="custom" id="cal-btn" aria-expanded="false">Custom</button>
+        <div class="pop" id="cal-pop"></div>
+      </span>
     </div>
-    <span id="custom-range" style="display:none; gap:4px; align-items:center;">
-      <input type="date" id="date-from" style="font-size:11px;padding:5px 8px;">
-      <span class="muted" style="font-size:11px;">→</span>
-      <input type="date" id="date-to" style="font-size:11px;padding:5px 8px;">
-    </span>
   </div>
 
   <div class="bar">
@@ -237,11 +254,6 @@
       <option value="all">SHOW: ALL</option>
       <option value="new">ONLY NEW v JJ</option>
     </select>
-    <select id="q-arb" title="Arbitrage = a CrowdVolt offer filled with a cheaper B2B ticket. Tick ARB on a sale to mark it.">
-      <option value="all">REGULAR + ARB</option>
-      <option value="regular">REGULAR ONLY</option>
-      <option value="arb">ARB ONLY</option>
-    </select>
     <select id="q-sort">
       <option value="event-asc" selected>EVENT DATE ↑ (TODAY-FIRST)</option>
       <option value="event-desc">EVENT DATE ↓</option>
@@ -249,10 +261,19 @@
       <option value="sale-asc">SOLD ↑ (OLD)</option>
       <option value="rev-desc">REV ↓</option>
     </select>
+    <span class="pop-wrap pill-bar" style="margin:0;">
+      <button type="button" class="pill" id="arb-btn" aria-expanded="false" title="Arbitrage: a CrowdVolt offer filled with a cheaper B2B ticket">Arb</button>
+      <div class="pop" id="arb-pop">
+        <select id="q-arb" aria-label="Which sales to show">
+          <option value="all">Show all sales</option>
+          <option value="regular">Hide arb sales</option>
+          <option value="arb">Only arb sales</option>
+        </select>
+        <div id="arb-split"></div>
+        <div id="arb-suggest"></div>
+      </div>
+    </span>
   </div>
-
-  <div id="arb-split" style="display:none"></div>
-  <div id="arb-suggest" style="display:none"></div>
 
   <h2 id="recent-header">RECENT <span class="count" id="recent-count"></span><span class="count" id="recent-rev"></span>
     <button type="button" id="toggle-recent" class="pill" style="margin-left:auto;font-size:10px;letter-spacing:1.5px;padding:4px 10px;background:var(--bg-2);color:var(--muted);border:1px solid var(--line);cursor:pointer;text-transform:uppercase;">Hide</button>
@@ -625,7 +646,7 @@ function _renderRow(r) {
     <td class="${ed('event_name')}">${esc(r.event_name)}<div class="muted" style="font-size:11px;">${esc(fmtDateTime(r.event_date_iso || r.event_date))}</div></td>
     <td class="${ed('venue')}">${esc(r.venue)}</td>
     <td class="${ed('section')}">${esc(r.section)}${r.row ? " / " + esc(r.row) : ""}</td>
-    <td><span class="src src-${esc(r.source)}">${esc(_srcLabel(r.source))}</span>${newBadge}<label class="arb-tick${r.is_arb ? " on" : ""}" title="Arbitrage: a CrowdVolt offer filled with a cheaper B2B ticket"><input type="checkbox" data-arb="${esc(selKey)}"${r.is_arb ? " checked" : ""}>ARB</label></td>
+    <td><span class="src src-${esc(r.source)}">${esc(_srcLabel(r.source))}</span>${newBadge}<label class="arb-tick${r.is_arb ? " on" : ""}" title="Arbitrage: a CrowdVolt offer filled with a cheaper B2B ticket"><input type="checkbox" data-arb="${esc(selKey)}"${r.is_arb ? " checked" : ""}>arb</label></td>
     <td class="cell-edit ${ed('platform')}" data-edit-field="platform" title="Click to edit platform">${esc(r.platform)}${r.buyer ? `<div class="muted" style="font-size:10px;">→ ${esc(r.buyer)}</div>` : ""}</td>
     <td class="muted" style="font-size:11px;">${esc(r.order_id || "")}</td>
     <td class="num ${ed('qty')}">${r.qty ?? ""}</td>
@@ -640,35 +661,52 @@ function _renderRow(r) {
 }
 
 // Global date filter state. Basis = which date on the row to test against
-// the range. Range = preset name or "custom" (uses _dateFrom / _dateTo).
+// the range. Range = a number of days, "<n>m" months, "ytd", "all", or
+// "custom" (uses _dateFrom / _dateTo, picked in the calendar).
 let _dateBasis = "sale";  // "sale" | "event"
 let _dateRange = "all";
 let _dateFrom = "";
 let _dateTo = "";
 
+// Always a bare YYYY-MM-DD: event dates can carry a time, and a time makes the
+// last day of a range compare as after it.
 function _rowDate(r) {
-  return _dateBasis === "event"
-    ? (r.event_date_iso || (r.event_date ? String(r.event_date).slice(0,10) : ""))
-    : (r.sale_date_iso || (r.sale_date ? String(r.sale_date).slice(0,10) : ""));
+  return String((_dateBasis === "event"
+    ? (r.event_date_iso || r.event_date)
+    : (r.sale_date_iso || r.sale_date)) || "").slice(0, 10);
 }
 
-function _inDateRange(r) {
-  if (_dateRange === "all") return true;
-  const iso = _rowDate(r);
-  if (!iso) return false;
-  const d = new Date(iso + "T00:00:00");
-  if (isNaN(d)) return false;
-  const now = new Date(); now.setHours(0,0,0,0);
-  if (_dateRange === "ytd") return d.getFullYear() === now.getFullYear() && d <= now;
-  if (_dateRange === "custom") {
-    if (_dateFrom && iso < _dateFrom) return false;
-    if (_dateTo && iso > _dateTo) return false;
-    return true;
+const _iso = d => d.toLocaleDateString("en-CA");
+
+// [from, to] as YYYY-MM-DD, both inclusive; null = no date filter.
+function _dateWindow() {
+  if (_dateRange === "all") return null;
+  if (_dateRange === "custom") return [_dateFrom, _dateTo];
+  const now = new Date();
+  let from;
+  if (_dateRange === "ytd") {
+    from = new Date(now.getFullYear(), 0, 1);
+  } else if (_dateRange.endsWith("m")) {
+    // Same day N months back, held to that month's last day (Mar 31 -> Feb 28).
+    const n = parseInt(_dateRange, 10);
+    const last = new Date(now.getFullYear(), now.getMonth() - n + 1, 0);
+    from = new Date(last.getFullYear(), last.getMonth(), Math.min(now.getDate(), last.getDate()));
+  } else {
+    from = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (Number(_dateRange) - 1));
   }
-  const days = Number(_dateRange);
-  if (!Number.isFinite(days) || days <= 0) return true;
-  const min = new Date(now); min.setDate(min.getDate() - (days - 1));
-  return d >= min && d <= now;
+  return [_iso(from), _iso(now)];
+}
+
+function _inDateRange(r, w) {
+  if (!w) return true;
+  const iso = _rowDate(r);
+  return /^\d{4}-\d\d-\d\d$/.test(iso) && iso >= w[0] && iso <= w[1];
+}
+
+function _customLabel() {
+  const f = iso => new Date(iso + "T00:00:00").toLocaleDateString("en-US", {month: "short", day: "numeric",
+    ...(iso.slice(0, 4) === _iso(new Date()).slice(0, 4) ? {} : {year: "numeric"})});
+  return _dateFrom === _dateTo ? f(_dateFrom) : `${f(_dateFrom)} – ${f(_dateTo)}`;
 }
 
 // Trailing phrase for the period half of the group header ratio, e.g.
@@ -676,9 +714,9 @@ function _inDateRange(r) {
 function _rangeLabel() {
   if (_dateRange === "all") return "";
   if (_dateRange === "ytd") return "YTD";
-  if (_dateRange === "custom") return "in range";
-  const days = Number(_dateRange);
-  return Number.isFinite(days) && days > 0 ? `in last ${days}d` : "";
+  if (_dateRange === "custom") return _dateFrom === _dateTo ? `on ${_customLabel()}` : "in range";
+  if (_dateRange === "1") return "today";
+  return _dateRange.endsWith("m") ? `in last ${parseInt(_dateRange, 10)}mo` : `in last ${_dateRange}d`;
 }
 
 // The period half only earns its place when a window is actually selected AND
@@ -829,8 +867,9 @@ function _filterRowsAnyKind() {
   const q = _searchNorm(document.getElementById("q-search").value);
   const src = document.getElementById("q-source").value;
   const onlyNew = document.getElementById("q-new").value === "new";
+  const win = _dateWindow();
   return _rows.filter(r => {
-    if (!_inDateRange(r)) return false;
+    if (!_inDateRange(r, win)) return false;
     if (src !== "all" && r.source !== src) return false;
     if (onlyNew && !r.is_new) return false;
     if (q && !(_searchNorm(r.event_name).includes(q) || _searchNorm(r.venue).includes(q) || _searchNorm(r.platform).includes(q))) return false;
@@ -848,14 +887,22 @@ function _renderArbSplit() {
   const rows = _filterRowsAnyKind();
   const arb = rows.filter(r => r.is_arb);
   const box = document.getElementById("arb-split");
-  box.style.display = arb.length ? "" : "none";
+  const view = document.getElementById("q-arb").value;
+  const btn = document.getElementById("arb-btn");
+  btn.textContent = (view === "regular" ? "Arb hidden" : view === "arb" ? "Arb only" : "Arb")
+    + (_arbSuggest.length ? ` (${_arbSuggest.length})` : "");
+  btn.classList.toggle("active", view !== "all");
+  if (!arb.length) {
+    box.textContent = "No arb sales in this window. Click \"arb\" on a sale to mark it.";
+    return;
+  }
   const line = (label, rs) => {
     const cost = rs.reduce((s, r) => s + (r.cost || 0), 0);
     const profit = rs.reduce((s, r) => s + (_payout(r) || 0), 0) - cost;
     const roi = cost ? `${(profit / cost * 100).toFixed(1)}% ROI` : "no cost entered";
     return `<b>${label}</b> ${rs.length} ${rs.length === 1 ? "sale" : "sales"} · ${money(profit)} profit · ${roi}`;
   };
-  box.innerHTML = line("Regular", rows.filter(r => !r.is_arb)) + " &nbsp;|&nbsp; " + line("Arb", arb);
+  box.innerHTML = line("Regular", rows.filter(r => !r.is_arb)) + "<br>" + line("Arb", arb);
 }
 
 function _updateMetrics(filtered) {
@@ -1297,9 +1344,9 @@ async function loadArbSuggest() {
   const r = await fetch("/api/sales/arb/suggestions").catch(() => null);
   _arbSuggest = r && r.ok ? (await r.json()).suggestions : [];
   const box = document.getElementById("arb-suggest");
-  box.style.display = _arbSuggest.length ? "" : "none";
-  box.innerHTML = `<div class="head"><b>Likely arb sales (${_arbSuggest.length})</b>
-      <span class="muted">CrowdVolt sales that match a B2B buy. Yes marks the sale as arb and fills in the cost.</span>
+  _renderArbSplit();   // the button carries the count
+  if (!_arbSuggest.length) { box.innerHTML = ""; return; }
+  box.innerHTML = `<div class="head"><b title="CrowdVolt sales that match a B2B buy. Yes marks the sale as arb and fills in the cost.">Are these arb? (${_arbSuggest.length})</b>
       ${_arbSuggest.length > 1 ? '<button class="yes" data-arb-all style="margin-left:auto">Yes to all</button>' : ""}</div>` +
     _arbSuggest.map((s, i) => `<div class="item">
       <div><b>${esc(s.event_name)}</b> <span class="muted">${esc(fmtDate(s.event_date_iso))}</span><br>
@@ -1308,7 +1355,7 @@ async function loadArbSuggest() {
         ${s.check_section ? '<br><span class="warn">Ticket types are named differently. Check they match.</span>' : ""}</div>
       <div>Cost ${money(s.cost)}${s.cost_typed ? " (the cost you typed stays)" : ""}<br>
         <span style="color:var(--${s.profit >= 0 ? "green" : "red"})">${money(s.profit)} profit${s.cost ? ` · ${(s.profit / s.cost * 100).toFixed(1)}% ROI` : ""}</span></div>
-      <div class="acts"><button class="yes" data-arb-yes="${i}">Yes, arb</button> <button data-arb-no="${i}">No</button></div>
+      <div class="acts"><button class="yes" data-arb-yes="${i}">Yes</button> <button data-arb-no="${i}">No</button></div>
     </div>`).join("");
 }
 async function answerArb(list, yes) {
@@ -1351,22 +1398,85 @@ document.getElementById("basis-pills").addEventListener("click", (e) => {
   _dateBasis = b.dataset.basis;
   render();
 });
+function _setRange(range) {
+  _dateRange = range;
+  document.querySelectorAll("#range-pills .pill").forEach(p => p.classList.toggle("active", p.dataset.range === range));
+  document.getElementById("cal-btn").textContent = range === "custom" ? _customLabel() : "Custom";
+  render();
+}
 document.getElementById("range-pills").addEventListener("click", (e) => {
   const b = e.target.closest(".pill");
-  if (!b) return;
-  document.querySelectorAll("#range-pills .pill").forEach(p => p.classList.toggle("active", p === b));
-  _dateRange = b.dataset.range;
-  const custom = document.getElementById("custom-range");
-  custom.style.display = _dateRange === "custom" ? "inline-flex" : "none";
-  render();
+  if (b && b.id !== "cal-btn") _setRange(b.dataset.range);
 });
-for (const id of ["date-from", "date-to"]) {
-  document.getElementById(id).addEventListener("change", () => {
-    _dateFrom = document.getElementById("date-from").value;
-    _dateTo = document.getElementById("date-to").value;
-    if (_dateRange === "custom") render();
+
+// --- small popovers (calendar, arb) ---
+function _closePops() {
+  document.querySelectorAll(".pop.open").forEach(p => {
+    p.classList.remove("open");
+    p.closest(".bar").classList.remove("pop-open");
+    p.previousElementSibling.setAttribute("aria-expanded", "false");
   });
 }
+function _togglePop(btn, pop) {
+  const open = !pop.classList.contains("open");
+  _closePops();
+  if (!open) return;
+  pop.classList.add("open");
+  pop.closest(".bar").classList.add("pop-open");
+  btn.setAttribute("aria-expanded", "true");
+  pop.style.left = "0px";
+  const over = pop.getBoundingClientRect().right - (document.documentElement.clientWidth - 12);
+  if (over > 0) pop.style.left = `${-over}px`;
+  pop.scrollIntoView({block: "nearest"});   // phones: the button can sit at the bottom edge
+}
+// Capture phase: a click inside can redraw the popover, and by the bubble
+// phase the clicked button is no longer inside it.
+document.addEventListener("click", (e) => { if (!e.target.closest(".pop-wrap")) _closePops(); }, true);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") _closePops(); });
+document.getElementById("arb-btn").addEventListener("click", (e) => _togglePop(e.currentTarget, document.getElementById("arb-pop")));
+
+// --- calendar: one click = that day, a second click = the range between ---
+let _calMonth = new Date();   // any day in the month on show
+let _calStart = "";           // first click, waiting for an optional second
+function _renderCal() {
+  const y = _calMonth.getFullYear(), m = _calMonth.getMonth();
+  const today = _iso(new Date());
+  const [from, to] = _dateRange === "custom" ? [_dateFrom, _dateTo] : ["", ""];
+  let cells = ["Su","Mo","Tu","We","Th","Fr","Sa"].map(d => `<span>${d}</span>`).join("")
+    + "<i></i>".repeat(new Date(y, m, 1).getDay());
+  for (let d = 1, n = new Date(y, m + 1, 0).getDate(); d <= n; d++) {
+    const iso = _iso(new Date(y, m, d));
+    const cls = [iso === today && "today", from && iso >= from && iso <= to && "in", (iso === from || iso === to) && "end"].filter(Boolean).join(" ");
+    cells += `<button type="button" data-day="${iso}" class="${cls}">${d}</button>`;
+  }
+  document.getElementById("cal-pop").innerHTML = `<div class="cal-head">
+      <button type="button" data-step="-12" aria-label="Previous year">«</button><button type="button" data-step="-1" aria-label="Previous month">‹</button>
+      <b>${_calMonth.toLocaleDateString("en-US", {month: "long", year: "numeric"})}</b>
+      <button type="button" data-step="1" aria-label="Next month">›</button><button type="button" data-step="12" aria-label="Next year">»</button>
+    </div><div class="cal-grid">${cells}</div>
+    <div class="cal-hint">${_calStart ? "Showing that day. Click another day for a range." : "Click a day, or two days for a range."}</div>`;
+}
+document.getElementById("cal-btn").addEventListener("click", (e) => {
+  _calStart = "";
+  _calMonth = _dateRange === "custom" ? new Date(_dateTo + "T00:00:00") : new Date();
+  _renderCal();
+  _togglePop(e.currentTarget, document.getElementById("cal-pop"));
+});
+document.getElementById("cal-pop").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.dataset.step) {
+    _calMonth = new Date(_calMonth.getFullYear(), _calMonth.getMonth() + Number(b.dataset.step), 1);
+  } else {
+    const day = b.dataset.day;
+    [_dateFrom, _dateTo] = [_calStart || day, day].sort();
+    const done = !!_calStart;
+    _calStart = done ? "" : day;
+    _setRange("custom");
+    if (done) _closePops();
+  }
+  _renderCal();
+});
 
 // Hide / Show the Recent section
 let _recentHidden = false;
