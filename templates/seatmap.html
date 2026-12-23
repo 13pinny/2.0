@@ -57,6 +57,12 @@
   .stage > canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
   .zoom { position: absolute; right: 10px; top: 10px; display: grid; gap: 4px; }
   .zoom button { width: 32px; height: 32px; padding: 0; font-size: 16px; }
+  .card { position: absolute; left: 10px; bottom: 10px; width: min(300px, calc(100% - 20px)); background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 8px; padding: 10px 12px; box-shadow: 0 4px 16px rgba(31,45,61,.16); }
+  .card .x { position: absolute; right: 6px; top: 6px; width: 32px; height: 32px; padding: 0; border: 0; font-size: 16px; }
+  .card b { display: block; padding-right: 30px; text-align: left; }
+  .card .log { font-size: 12px; color: var(--muted); margin-top: 4px; max-height: 76px; overflow: auto; }
+  .card .step { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 8px; }
+  .card .step button { height: 36px; padding: 0; } .card .step button:disabled { opacity: .35; cursor: default; }
   .overlay { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 20px; color: var(--muted); pointer-events: none; }
   .time { display: flex; gap: 10px; align-items: center; padding: 8px 10px; border-top: 1px solid var(--line); }
   .time input { flex: 1; min-width: 80px; accent-color: var(--accent); }
@@ -119,8 +125,9 @@
           <span id="keys" style="display:contents"></span>
         </div>
         <div class="stage" id="stage">
-          <canvas id="cv" tabindex="0" aria-label="Seat map. Drag to move, scroll or use plus and minus to zoom."></canvas>
+          <canvas id="cv" tabindex="0" aria-label="Seat map. Drag to move, scroll or use plus and minus to zoom. Click a seat for its details, then use the arrow keys to move between seats."></canvas>
           <div class="zoom"><button data-z="1.5" aria-label="Zoom in">+</button><button data-z="0.667" aria-label="Zoom out">−</button><button data-z="0" aria-label="Fit whole venue">⤢</button></div>
+          <div class="card" id="card" role="status" hidden></div>
           <div class="overlay" id="overlay" hidden></div>
         </div>
         <div class="time">
@@ -165,7 +172,7 @@ const TAGS = {
 };
 let maps = [], D = null, cur = null, mode = store("mode") || "status", tab = "act", hidden = new Set(), every = {};
 let filt = new Set(["released", "sold", "co"]), shown = "", at = null, picked = null, playing = null, loadSeq = 0;
-let V = {k: 1, x: 0, y: 0}, B = null, size = 5, grid = null, bySec = {}, timer = null, raf = 0;
+let V = {k: 1, x: 0, y: 0}, B = null, size = 5, grid = null, bySec = {}, timer = null, raf = 0, sel = null, over = null;
 
 function store(k, v) { try { if (v === undefined) return localStorage.getItem("seatmap." + k); localStorage.setItem("seatmap." + k, v); } catch (e) { return null; } }
 async function api(u, body) {
@@ -221,12 +228,12 @@ $("remove").onclick = async () => {
 /* ---------- one map ---------- */
 async function open(id) {
   const seq = ++loadSeq; clearTimeout(timer); stop();
-  cur = id; at = null; picked = null; history.replaceState(0, "", "/seatmap?id=" + encodeURIComponent(id));
+  cur = id; at = null; picked = null; over = null; if (!D || D.id !== id) sel = null; history.replaceState(0, "", "/seatmap?id=" + encodeURIComponent(id));
   [...$("maps").children].forEach(b => b.setAttribute("aria-pressed", b.dataset.id === id));
   try {
     const j = await api("/api/seatmap/map?id=" + encodeURIComponent(id));
     if (seq !== loadSeq) return;
-    D = j; shown = D.state; geometry(); $("view").hidden = false; resize(); fit(); render();
+    D = j; shown = D.state; if (sel !== null && sel >= D.layout.length) sel = null; geometry(); $("view").hidden = false; resize(); fit(); render();
   } catch (e) { if (seq === loadSeq) say(e.message, true); }
   if (seq === loadSeq) schedule();
 }
@@ -241,12 +248,12 @@ async function refresh() {
     if (j.seats_n !== D.layout.length || (!D.baseline_at && j.baseline_at)) return open(id);
     const add = j.changes; delete j.changes; Object.assign(D, j); D.changes.push(...add);
     if (at === null) shown = D.state;
-    head(); tiles(); if (add.length) { keys(); side(); charts(); draw(); }
+    head(); tiles(); if (add.length) { keys(); side(); charts(); draw(); card(); }
     loadList();
   } catch (e) { $("fresh").textContent = "Can't reach the server"; $("fresh").className = "err"; }
   if (seq === loadSeq) schedule();
 }
-function render() { head(); tiles(); keys(); side(); charts(); notes(); slider(); draw(); }
+function render() { head(); tiles(); keys(); side(); charts(); notes(); slider(); draw(); card(); }
 function head() {
   $("title").textContent = D.name; $("sub").textContent = [D.venue, D.starts_at && fDate.format(new Date(D.starts_at))].filter(Boolean).join(" · ");
   $("open").href = D.url; $("pause").textContent = D.paused ? "Resume" : "Pause";
@@ -280,6 +287,7 @@ function geometry() {
     for (const b of [B, bySec[s[0]]]) { b.x0 = Math.min(b.x0, s[3]); b.x1 = Math.max(b.x1, s[3]); b.y0 = Math.min(b.y0, s[4]); b.y1 = Math.max(b.y1, s[4]); }
   });
   B ||= {x0: 0, y0: 0, x1: 100, y1: 100};
+  if (D.stage) { const s = D.stage; B = {x0: Math.min(B.x0, s.x), y0: Math.min(B.y0, s.y), x1: Math.max(B.x1, s.x + s.w), y1: Math.max(B.y1, s.y + s.h)}; }
   /* seat size = the usual gap to the nearest seat in the same section */
   const gaps = [];
   for (const b of Object.values(bySec)) {
@@ -306,6 +314,10 @@ function paint() {
   if (!D) return;
   const d = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight, L = D.layout, r = Math.max(size * V.k / 2, .7);
   cx.setTransform(d, 0, 0, d, 0, 0); cx.clearRect(0, 0, w, h);
+  if (D.stage) { const s = D.stage, x = s.x * V.k + V.x, y = s.y * V.k + V.y, sw = s.w * V.k, sh = s.h * V.k, tall = sh > sw * 1.4;
+    cx.fillStyle = "#e9edf2"; cx.strokeStyle = "#8b96a1"; cx.lineWidth = 1.5; cx.setLineDash([6, 4]); cx.beginPath(); cx.roundRect(x, y, sw, sh, Math.min(10, sw / 4, sh / 4)); cx.fill(); cx.stroke(); cx.setLineDash([]);
+    const long = Math.max(sw, sh), short = Math.min(sw, sh);
+    if (long > 44 && short > 14) { cx.save(); cx.translate(x + sw / 2, y + sh / 2); if (tall) cx.rotate(-Math.PI / 2); cx.fillStyle = "#4b5661"; cx.textAlign = "center"; cx.textBaseline = "middle"; cx.font = "600 13px system-ui"; const two = short > 34 && long > 70; cx.fillText("Stage", 0, two ? -7 : 0); if (two) { cx.font = "11px system-ui"; cx.fillText("estimated", 0, 8); } cx.restore(); } }
   const hot = picked && new Set(picked), order = mode === "status" ? "UHSCPA" : "UHPSCA";
   for (const st of order) {
     const k = mode === "status" ? st : relOf(st); if (hidden.has(k)) continue;
@@ -320,6 +332,9 @@ function paint() {
   }
   cx.globalAlpha = 1;
   if (hot) for (const i of picked) { const s = L[i]; if (!s || s[3] === null) continue; const x = s[3] * V.k + V.x, y = s[4] * V.k + V.y, q = Math.max(r, 2.5); shape(cx, shown[i], x, y, q); cx.strokeStyle = "#24292f"; cx.lineWidth = 1.5; cx.beginPath(); cx.arc(x, y, q + 1.5, 0, 7); cx.stroke(); }
+  for (const i of new Set([over, sel])) { if (i === null || !L[i] || L[i][3] === null) continue; /* the seat under the pointer, and the open one */
+    const x = L[i][3] * V.k + V.x, y = L[i][4] * V.k + V.y, q = Math.max(r, 4.5); shape(cx, shown[i], x, y, q);
+    cx.lineWidth = i === sel ? 5 : 3; cx.strokeStyle = "#fff"; cx.beginPath(); cx.arc(x, y, q + 2, 0, 7); cx.stroke(); cx.lineWidth = i === sel ? 2.5 : 1.5; cx.strokeStyle = "#24292f"; cx.stroke(); }
   if (size * V.k > 24) { cx.fillStyle = "#fff"; cx.font = Math.min(12, size * V.k * .36) + "px system-ui"; cx.textAlign = "center"; cx.textBaseline = "middle";
     L.forEach((s, i) => { if (s[3] === null || !"ASC".includes(shown[i]) || mode === "status" && shown[i] === "C") return; const x = s[3] * V.k + V.x, y = s[4] * V.k + V.y; if (x > 0 && y > 0 && x < w && y < h) cx.fillText(s[2], x, y); }); }
   cx.font = "600 12px system-ui"; cx.textAlign = "center"; cx.textBaseline = "middle"; cx.lineWidth = 4; cx.lineJoin = "round";
@@ -332,8 +347,8 @@ function paint() {
 const secName = c => (D.blocks[c] || {}).name || c;
 function hit(e) {
   const r = cv.getBoundingClientRect(), x = (e.clientX - r.left - V.x) / V.k, y = (e.clientY - r.top - V.y) / V.k, g = size * 2;
-  const reach = Math.max(size * .6, 6 / V.k); let best = null, bd = reach;
-  const n = Math.min(3, Math.ceil(reach / g)), gx = Math.floor(x / g), gy = Math.floor(y / g);
+  const reach = Math.max(size * .75, (e.pointerType === "touch" ? 26 : 14) / V.k); /* the nearest seat wins, no need to hit the dot */ let best = null, bd = reach;
+  const n = Math.min(12, Math.ceil(reach / g)), gx = Math.floor(x / g), gy = Math.floor(y / g);
   for (let a = -n; a <= n; a++) for (let b = -n; b <= n; b++) for (const i of grid.get((gx + a) + "," + (gy + b)) || []) { const q = Math.hypot(D.layout[i][3] - x, D.layout[i][4] - y); if (q < bd) { bd = q; best = i; } }
   return best;
 }
@@ -341,22 +356,55 @@ function zoom(f, x = cv.clientWidth / 2, y = cv.clientHeight / 2) { const k = Ma
 const pts = new Map(); let pinch = 0, moved = 0;
 cv.addEventListener("wheel", e => { e.preventDefault(); const r = cv.getBoundingClientRect(); zoom(Math.exp(-e.deltaY * .0016), e.clientX - r.left, e.clientY - r.top); }, {passive: false});
 cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); moved = 0; pinch = 0; };
-cv.onpointerup = cv.onpointercancel = e => { pts.delete(e.pointerId); pinch = 0; if (e.type === "pointerup" && moved < 5) { const i = hit(e); if (i === null) { picked = null; side(); draw(); } else tip(e, i); } };
+cv.onpointerup = cv.onpointercancel = e => { pts.delete(e.pointerId); pinch = 0; if (e.type === "pointerup" && moved < (e.pointerType === "touch" ? 12 : 5) && D) { const i = hit(e); $("tip").hidden = true; over = null; if (i === null) { picked = null; side(); } choose(i, e); } };
 cv.onpointermove = e => {
   if (!D) return; const p = pts.get(e.pointerId);
-  if (!p) return tip(e, hit(e));
+  if (!p) { const i = hit(e); if (i !== over) { over = i; draw(); } cv.style.cursor = i === null ? "" : "pointer"; return i === sel && i !== null ? void ($("tip").hidden = true) : tip(e, i); }
   const dx = e.clientX - p[0], dy = e.clientY - p[1]; moved += Math.abs(dx) + Math.abs(dy); pts.set(e.pointerId, [e.clientX, e.clientY]); $("tip").hidden = true;
   if (pts.size === 2) { const [a, b] = [...pts.values()], q = Math.hypot(a[0] - b[0], a[1] - b[1]), r = cv.getBoundingClientRect(); if (pinch) zoom(q / pinch, (a[0] + b[0]) / 2 - r.left, (a[1] + b[1]) / 2 - r.top); pinch = q; }
   else { V.x += dx; V.y += dy; draw(); }
 };
-cv.onpointerleave = () => { $("tip").hidden = true; };
-cv.onkeydown = e => { const k = {"+": [1.4], "=": [1.4], "-": [.7]}[e.key], m = {ArrowLeft: [50, 0], ArrowRight: [-50, 0], ArrowUp: [0, 50], ArrowDown: [0, -50]}[e.key]; if (k) zoom(k[0]); else if (m) { V.x += m[0]; V.y += m[1]; draw(); } else if (e.key === "0") fit(); else return; e.preventDefault(); };
-document.querySelector(".zoom").onclick = e => { const z = e.target.dataset.z; if (z === undefined) return; if (+z) zoom(+z); else { picked = null; side(); fit(); } };
+cv.onpointerleave = () => { $("tip").hidden = true; if (over !== null) { over = null; draw(); } };
+cv.onkeydown = e => { if (sel !== null) { const s = {ArrowLeft: "l", ArrowRight: "r", ArrowUp: "u", ArrowDown: "d"}[e.key]; if (s || e.key === "Escape") { e.preventDefault(); return choose(s ? step(s) ?? sel : null); } } const k = {"+": [1.4], "=": [1.4], "-": [.7]}[e.key], m = {ArrowLeft: [50, 0], ArrowRight: [-50, 0], ArrowUp: [0, 50], ArrowDown: [0, -50]}[e.key]; if (k) zoom(k[0]); else if (m) { V.x += m[0]; V.y += m[1]; draw(); } else if (e.key === "0") fit(); else return; e.preventDefault(); };
+document.querySelector(".zoom").onclick = e => { const z = e.target.dataset.z; if (z === undefined) return; if (+z) zoom(+z); else { picked = null; sel = null; card(); side(); fit(); } };
 new ResizeObserver(() => { if (D && !$("view").hidden) { resize(); draw(); } }).observe($("stage"));
 const seatNo = s => (D.source === "tm" ? "seat #" : "seat ") + s[2];
 function price(i) { if (D.source === "tm") return (D.blocks[D.layout[i][0]] || {}).price; return (D.prices[D.tag_names[D.tags[i]]] || {}).price; }
+/* the seat next to the open one, by direction on screen. Left and right stay in the row, up and down change row. */
+function step(dir) {
+  const L = D.layout, s = L[sel], mates = bySec[s[0]].i.filter(i => L[i][3] !== null), row = mates.filter(i => L[i][1] === s[1]);
+  if (s[3] === null) return null;
+  /* the row's own direction, turned to read left to right (or top to bottom in a side stand) */
+  let ax = 1, ay = 0, far = 0; for (const i of row) { const q = Math.hypot(L[i][3] - s[3], L[i][4] - s[4]); if (q > far) { far = q; ax = (L[i][3] - s[3]) / q; ay = (L[i][4] - s[4]) / q; } }
+  const side = Math.abs(ay) > Math.abs(ax), along = side ? "ud".includes(dir) : "lr".includes(dir), sign = "rd".includes(dir) ? 1 : -1;
+  if ((side ? ay : ax) < 0) { ax = -ax; ay = -ay; }
+  let nx = -ay, ny = ax; if ((side ? nx : ny) < 0) { nx = -nx; ny = -ny; }
+  let best = null, bd = 1e9;
+  for (const i of along ? row : mates) { if (i === sel || !along && L[i][1] === s[1]) continue; const dx = L[i][3] - s[3], dy = L[i][4] - s[4], u = dx * ax + dy * ay, v = dx * nx + dy * ny, fwd = (along ? u : v) * sign, off = Math.abs(along ? v : u); if (fwd < size * .4) continue; const q = fwd + off * 2; if (q < bd) { bd = q; best = i; } }
+  return best;
+}
+function choose(i, e) {
+  sel = i; card();
+  if (i !== null && D.layout[i][3] !== null) {
+    const s = D.layout[i], w = cv.clientWidth, h = cv.clientHeight, want = 20 / size;
+    if (e && size * V.k < 12) { V.k = want; V.x = w / 2 - s[3] * want; V.y = h * .4 - s[4] * want; } /* too small to tell apart: come closer */
+    const x = s[3] * V.k + V.x, y = s[4] * V.k + V.y, low = h - ($("card").offsetHeight || 0) - 30;
+    if (x < 30 || x > w - 50 || y < 30 || y > low) { V.x += w / 2 - x; V.y += Math.min(h * .4, low) - y; }
+  }
+  draw();
+}
+function card() {
+  const c = $("card"); if (sel === null || !D || !D.layout[sel]) { c.hidden = true; return; }
+  const s = D.layout[sel], st = shown[sel], tag = at === null && D.source === "tm" ? TAGS[D.tag_names[D.tags[sel]]] : "", pr = price(sel), lim = at === null ? Infinity : at;
+  const log = D.changes.filter(q => +new Date(q[1]) <= lim && q[5].includes(sel)).reverse(), was = document.activeElement?.dataset?.s;
+  c.innerHTML = `<button class="x" data-s="x" aria-label="Close seat details">×</button><b dir="auto">${esc(secName(s[0]))}</b>Row ${esc(s[1])} · ${esc(seatNo(s))}${pr ? " · ₪" + num(pr) : ""}<br><span class="dot" style="background:${ST[st].color}"></span>${ST[st].name}${tag && st !== "A" ? " · " + tag : ""}
+    <div class="log">${log.length ? log.map(q => `${when(q[1])} ${KIND[q[2]][0].toLowerCase()}`).join("<br>") : "No change since tracking began" + (D.baseline_at ? " " + when(D.baseline_at) : "")}</div>
+    <div class="step">${[["l", "←", "left"], ["r", "→", "right"], ["u", "↑", "up"], ["d", "↓", "down"]].map(([k, a, n]) => `<button data-s="${k}" aria-label="Next seat ${n}" ${step(k) === null ? "disabled" : ""}>${a}</button>`).join("")}</div>`;
+  c.hidden = false; if (was) c.querySelector(`[data-s="${was}"]`)?.focus();
+}
+$("card").onclick = e => { const k = e.target.dataset.s; if (!k) return; if (k === "x") { choose(null); cv.focus(); } else choose(step(k) ?? sel); };
 function tip(e, i) {
-  const t = $("tip"); if (i === null) { t.hidden = true; return; }
+  const t = $("tip"); if (i === null || e.pointerType === "touch") { t.hidden = true; return; }
   const s = D.layout[i], st = shown[i], tag = at === null && D.source === "tm" ? TAGS[D.tag_names[D.tags[i]]] : "", pr = price(i);
   const lim = at === null ? Infinity : at, log = D.changes.filter(c => +new Date(c[1]) <= lim && c[5].includes(i)).slice(-4).reverse();
   t.innerHTML = `<b dir="auto">${esc(secName(s[0]))}</b> · row ${esc(s[1])} · ${esc(seatNo(s))}<br>${ST[st].name}${tag && st !== "A" ? " · " + tag : ""}${pr ? " · ₪" + num(pr) : ""}` + log.map(c => `<br><span style="opacity:.8">${when(c[1])} ${KIND[c[2]][0].toLowerCase()}</span>`).join("");
@@ -376,7 +424,7 @@ function keys() {
 /* ---------- history ---------- */
 const t0 = () => +new Date(D.baseline_at || Date.now()), t1 = () => +new Date(D.last_ok_at || Date.now());
 function stateAt(t) { const s = D.baseline.split(""); for (const c of D.changes) { if (+new Date(c[1]) > t) break; for (const i of c[5]) s[i] = c[4]; } return s.join(""); }
-function goto(t) { at = t; shown = t === null ? D.state : stateAt(t); slider(); tiles(); keys(); if (tab === "sec") side(); draw(); }
+function goto(t) { at = t; shown = t === null ? D.state : stateAt(t); slider(); tiles(); keys(); if (tab === "sec") side(); draw(); card(); }
 function slider() {
   const off = !D.changes.length; $("slider").disabled = $("play").disabled = off; $("live").hidden = at === null;
   if (at === null) $("slider").value = 1000;
@@ -459,7 +507,9 @@ function notes() {
     "“Not released” means unsold but not offered to the public: a section that isn't open yet, a held allocation, or box office seats.",
     "“Sold” includes tickets issued outside the website, such as invitations and season seats.",
     `“Bulk move to sold” is ${r.bulk} or more neighbouring seats going from on sale to sold in one read without being in a cart. That's the organiser, not a buyer.`,
-    "Seat numbers with # are Ticketmaster's internal ids. It doesn't publish the number printed on the ticket."] : [
+    "Seat numbers with # are Ticketmaster's internal ids. It doesn't publish the number printed on the ticket.",
+    (D.bent ? "Ticketmaster lists sections as straight blocks. The curve is worked out from how much each section widens toward the back, so it is close to the real room but not exact." : "Sections are drawn where Ticketmaster's seat data puts them.")
+      + (D.stage ? " The stage is an estimate from the way this show's rows face. Its real outline isn't published." : "")] : [
     `Kupat only lists seats that are for sale, read about every ${every.kupat || 60} seconds. What happened to a seat that left is inferred.`,
     `A small group that leaves counts as in a cart, then as sold once it has stayed away ${r.cart_minutes} minutes.`,
     `${r.bulk} or more neighbouring seats leaving in one read, or a burst far above the show's usual pace, counts as pulled by the organiser. The bar is higher in the hour after a big release.`,
