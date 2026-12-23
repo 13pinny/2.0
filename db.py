@@ -1365,7 +1365,8 @@ CREATE TABLE IF NOT EXISTS seatmaps (
     sale_opened_at TEXT,             -- when we saw the sale open, if we did
     last_ok_at TEXT,
     last_error TEXT,
-    last_error_at TEXT
+    last_error_at TEXT,
+    auto INTEGER NOT NULL DEFAULT 0  -- 1 = seatmap.auto_add found it
 );
 -- One row per cluster of adjacent seats that moved together.
 CREATE TABLE IF NOT EXISTS seatmap_changes (
@@ -1559,6 +1560,9 @@ def init():
             # event date + 30 days, see notify.dice_event_channel_webhook).
             # NULL = keep forever (watcher / venue / category channels).
             conn.execute("ALTER TABLE discord_event_channels ADD COLUMN expires_at TEXT")
+        sm_cols = {row["name"] for row in conn.execute("PRAGMA table_info(seatmaps)").fetchall()}
+        if "auto" not in sm_cols:
+            conn.execute("ALTER TABLE seatmaps ADD COLUMN auto INTEGER NOT NULL DEFAULT 0")
         td_cols = {row["name"] for row in conn.execute("PRAGMA table_info(tm_drops)").fetchall()}
         if "notify_count" not in td_cols:
             conn.execute("ALTER TABLE tm_drops ADD COLUMN notify_count INTEGER")
@@ -5731,14 +5735,25 @@ def _seatmap_row(r, full=False):
 
 
 def seatmap_add(mid, d, now_iso):
-    """Track a performance; adding one again un-pauses it, history kept."""
+    """Track a performance; adding one again un-pauses it, history kept, and
+    makes an automatically added one a hand-added one."""
     with connect() as conn:
         conn.execute(
             """INSERT INTO seatmaps (id, source, event_code, perf_code, name, venue,
                    starts_at, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-               ON CONFLICT(id) DO UPDATE SET paused = 0, starts_at = excluded.starts_at""",
+               ON CONFLICT(id) DO UPDATE SET paused = 0, auto = 0, starts_at = excluded.starts_at""",
             (mid, d["source"], d["event_code"], d["perf_code"], d.get("name"),
              d.get("venue"), d.get("starts_at"), now_iso))
+
+
+def seatmap_add_auto(mid, d, now_iso):
+    """Same for a show found on its own. One already here is left as it is."""
+    with connect() as conn:
+        return conn.execute(
+            """INSERT OR IGNORE INTO seatmaps (id, source, event_code, perf_code, name, venue,
+                   starts_at, added_at, meta_json, auto) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)""",
+            (mid, d["source"], d["event_code"], d["perf_code"], d.get("name"), d.get("venue"),
+             d.get("starts_at"), now_iso, json.dumps(d.get("meta") or {}))).rowcount
 
 
 def seatmap_list():
@@ -5746,7 +5761,7 @@ def seatmap_list():
         rows = conn.execute(
             """SELECT id, source, event_code, perf_code, name, venue, starts_at, paused,
                       added_at, baseline_at, last_ok_at, last_error, last_error_at,
-                      counts_json, meta_json
+                      counts_json, meta_json, auto, sale_opened_at
                FROM seatmaps ORDER BY starts_at IS NULL, starts_at, id""").fetchall()
     return [_seatmap_row(r) for r in rows]
 

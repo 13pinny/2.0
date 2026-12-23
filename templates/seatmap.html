@@ -31,6 +31,9 @@
   .msg { flex-basis: 100%; font-size: 12px; } .msg.err { color: var(--red); }
   .dates { flex-basis: 100%; display: grid; gap: 4px; max-height: 260px; overflow: auto; }
   .dates label { display: flex; gap: 8px; align-items: center; padding: 3px 0; }
+  .opts { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding-top: 10px; }
+  .opts label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+  .opts input[type=search] { padding: 5px 10px; border: 1px solid var(--line-2); border-radius: 6px; min-width: 220px; }
   .maps { display: flex; gap: 8px; overflow-x: auto; padding: 12px 0; }
   .maps button { flex: 0 0 auto; text-align: left; min-width: 190px; max-width: 270px; padding: 8px 12px; border-radius: 8px; }
   .maps button[aria-pressed=true] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
@@ -110,6 +113,10 @@
     <div class="dates" id="dates" hidden></div>
     <div class="msg" id="msg" role="status" hidden></div>
   </form>
+  <div class="opts">
+    <label><input type="checkbox" id="auto"> Add new Kupat shows automatically</label>
+    <input type="search" id="findMap" placeholder="Find a show or venue" aria-label="Find a tracked show" hidden>
+  </div>
   <nav class="maps" id="maps" aria-label="Tracked maps"></nav>
 </header>
 <main>
@@ -206,12 +213,24 @@ async function loadList() {
   const j = await api("/api/seatmap");
   maps = j.maps; every = j.every;
   $("empty").hidden = maps.length > 0;
-  $("maps").innerHTML = maps.map(m => `<button data-id="${esc(m.id)}" aria-pressed="${m.id === cur}"><b dir="auto">${esc(m.name)}</b>
-    <span>${m.starts_at ? fShort.format(new Date(m.starts_at)) : ""} · ${m.source === "tm" ? "Ticketmaster" : "Kupat"}</span>
-    <span class="${m.last_error ? "bad" : ""}">${m.last_error ? "Last read failed" : m.paused ? "Paused" : m.ended ? "Show over" : !m.baseline_at ? "Loading the map…" : `${num(m.counts.A)} on sale · ${m.unknown ? num(m.counts.S) + " sold since added" : pct(m.released, m.seats) + " released"}`}</span></button>`).join("");
+  $("auto").checked = j.auto_kupat; $("findMap").hidden = maps.length < 9;
+  drawList();
   if (!j.enabled) say("Seat tracking is switched off on this machine, so nothing here is being read.", true);
   return j;
 }
+function drawList() {
+  const q = $("findMap").hidden ? "" : $("findMap").value.trim().toLowerCase();
+  const list = maps.filter(m => !q || (m.name + " " + m.venue).toLowerCase().includes(q)).sort((a, b) => a.ended - b.ended);
+  $("maps").innerHTML = !list.length && q ? '<span class="muted">No tracked show matches.</span>' : list.map(m => `<button data-id="${esc(m.id)}" aria-pressed="${m.id === cur}"><b dir="auto">${esc(m.name)}</b>
+    <span>${m.starts_at ? fShort.format(new Date(m.starts_at)) : ""} · ${m.source === "tm" ? "Ticketmaster" : m.auto ? "Kupat, added automatically" : "Kupat"}</span>
+    <span class="${m.last_error ? "bad" : ""}">${m.last_error ? "Last read failed" : m.paused ? "Paused" : m.ended ? "Show over" : !m.baseline_at ? "Loading the map…" : `${num(m.counts.A)} on sale · ${m.unknown ? num(m.counts.S) + " sold since added" : pct(m.released, m.seats) + " released"}`}</span></button>`).join("");
+}
+$("findMap").oninput = drawList;
+$("auto").onchange = async e => {
+  const on = e.target.checked;
+  try { await api("/api/seatmap/auto", {on}); say(on ? "On. Kupat shows announced from now on are added here." : "Off. Shows already added stay tracked."); }
+  catch (err) { e.target.checked = !on; say(err.message, true); }
+};
 function say(t, bad) { $("msg").hidden = !t; $("msg").textContent = t || ""; $("msg").className = "msg" + (bad ? " err" : ""); }
 $("addForm").onsubmit = async e => {
   e.preventDefault();
@@ -276,7 +295,7 @@ function render() { head(); tiles(); keys(); side(); charts(); notes(); slider()
 function head() {
   $("title").textContent = D.name; $("sub").textContent = [D.venue, D.starts_at && fDate.format(new Date(D.starts_at))].filter(Boolean).join(" · ");
   $("open").href = D.url; $("pause").textContent = D.paused ? "Resume" : "Pause";
-  const f = $("fresh"), stale = D.last_ok_at && !D.paused && !D.ended && Date.now() - new Date(D.last_ok_at) > 6e4 * (D.source === "tm" ? 2 : 5);
+  const f = $("fresh"), stale = D.last_ok_at && !D.paused && !D.ended && Date.now() - new Date(D.last_ok_at) > 6e4 * (D.source === "tm" ? 2 : !D.auto ? 5 : D.status === "not_yet" ? 45 : 15);
   f.className = D.last_error || stale ? "err" : "muted"; f.title = D.last_error || "";
   f.textContent = D.last_error ? "Last read failed: " + D.last_error.slice(0, 90) : D.paused ? "Paused" : D.ended ? "Show over, history kept" : D.last_ok_at ? "Read " + ago(D.last_ok_at) : "";
   $("overlay").hidden = !!D.layout.length;
@@ -646,7 +665,7 @@ function notes() {
       + (D.stage ? " The stage is an estimate from the way this show's rows face. Its real outline isn't published." : "")
       + (D.stage && D.stage.kind === "round" ? " Floor rows are drawn as arcs because their seat counts and numbering run around a middle stage. How many seats each row has is Ticketmaster's; where exactly the row sits is estimated." : ""),
     ...(D.state.includes("X") ? [`${num(D.state.match(/X/g).length)} spots in the hall's standard floor plan aren't used at this show, so they are left out.`] : [])] : [
-    `Kupat only lists seats that are for sale, read about every ${every.kupat || 60} seconds. What happened to a seat that left is inferred.`,
+    `Kupat only lists seats that are for sale, read ${D.auto ? "every few minutes, and more often around the sale opening" : `about every ${every.kupat || 60} seconds`}. What happened to a seat that left is inferred.`,
     `A small group that leaves counts as in a cart, then as sold once it has stayed away ${r.cart_minutes} minutes.`,
     `${r.bulk} or more neighbouring seats leaving in one read, or a burst far above the show's usual pace, counts as pulled by the organiser. The bar is higher in the hour after a big release.`,
     D.from_start ? "Tracking began before the sale opened, so every seat never seen on sale is known to be unreleased." : "“Unknown” seats were already not for sale when tracking began: either sold earlier or never released. Kupat doesn't say which."]).map(t => `<li>${t}</li>`).join("");
