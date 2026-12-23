@@ -1,0 +1,813 @@
+"""Live seat map tracker (/seatmap) for ticketmaster.co.il and kupat.co.il.
+
+Follows EVERY seat of a performance, not just the buyable ones, and keeps the
+history: which seats were released, which sold, which sit in a cart, which were
+pulled back, and which never went on sale. The drop checker answers "can I buy
+something now"; this answers "how much of the house was put on sale".
+
+One state letter per seat, stored as one string in layout order:
+
+    A  on sale now
+    C  in a cart (Kupat: just taken, not yet known whether it was paid)
+    S  sold
+    H  not released (exists, never offered to the public so far)
+    P  pulled: was on sale, then taken off by the organiser
+    U  unknown (Kupat only): not for sale when tracking began, so either sold
+       or never released; the site doesn't say which
+
+Where the states come from differs a lot per site:
+
+TICKETMASTER says it outright. `getAllBlockSeats/{ev}/{perf}` (ISM API, plain
+HTTP, ~65KB gzipped for a 12k arena) returns every seat with its real status:
+BOOKED / ISSUED / ISSUED_TO_SEASON = sold, WTS_HOLD = in a cart, RESERVED /
+ISM_HOLD = held by the box office, AVAILABLE = unsold. Watched live 2026-12-23:
+AVAILABLE -> WTS_HOLD -> BOOKED (bought) or -> AVAILABLE (cart abandoned). An
+AVAILABLE seat is on sale only when it is also in `getAllSelectableSeats` (its
+allocation code `f` is open to the web channel) AND its block has a price
+(ticketmaster.py's price catalog) AND the performance itself is on sale.
+Otherwise it is held back: SMM02/001 had 1,000+ web-allocated seats in blocks
+with no price, whole sections not opened yet. Nothing here is guessed, except
+that a >= BULK_SEATS block going from on sale straight to sold without ever
+being in a cart is labelled a bulk move rather than purchases.
+
+KUPAT only lists what is on sale right now (`seats-status`); a seat that leaves
+is just gone. So the reason is inferred, from the shape of what left:
+  * one adjacent cluster of >= BULK_SEATS seats between two reads (an order is
+    capped at 12), or a burst far above the show's own pace -> P, pulled;
+  * anything smaller -> C, and S once it has stayed away CART_MINUTES. If it
+    comes back before that it was an abandoned cart.
+Right after a release people really do empty whole rows between two reads, so
+the thresholds are raised for HOT_MINUTES (see _is_bulk). A read after a gap
+longer than MAX_GAP_SECONDS says nothing about speed and never counts as bulk.
+
+Kupat trap: positions 2/3 of a seats-status row are the seat's X/Y GRID
+coordinate (the SPA names them XCoordinate / YCoordinate), NOT the printed seat
+and row. At Menorah grid row 1 is printed row 18. Always join to the seatplan
+on (section, x, y) and take the labels from there.
+
+Seat positions: TM `getBlockJson/{ev}/{perf}/{block}` (paper.js JSON, venue-wide
+coordinates, one call per block, fetched once). Kupat: the seatplan, using the
+same formula as the site's own renderer.
+
+A failed or suspicious read raises and leaves the stored state alone.
+
+CLI:  python seatmap.py --add "<url>" | --list | --tick [tm|kupat] | --remove <id>
+"""
+import concurrent.futures as cf
+import gzip
+import json
+import math
+import os
+import re
+import sys
+import threading
+import time
+import urllib.request
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+import db
+import kupat
+import ticketmaster as tm
+
+BULK_SEATS = int(os.getenv("KARTIS_SEATMAP_BULK_SEATS") or 13)
+HOT_BULK_SEATS = int(os.getenv("KARTIS_SEATMAP_HOT_BULK_SEATS") or 40)
+HOT_MINUTES = 60
+BURST_SEATS = 50
+CART_MINUTES = int(os.getenv("KARTIS_SEATMAP_CART_MINUTES") or 20)
+MAX_GAP_SECONDS = 180
+# A TM seat must read "not on sale" this long before it counts as pulled: the
+# two feeds are read a moment apart, and a block briefly loses its price when
+# its last seats are all in carts.
+PULL_CONFIRM_SECONDS = 45
+KEEP_AFTER_SHOW = timedelta(hours=3)
+COUNTS_MIN_SECONDS = 60
+STATES = "ACSHPU"
+SOLD_KINDS = ("sold", "bulk", "offline")
+_IL = ZoneInfo("Asia/Jerusalem")
+
+
+class SeatmapError(RuntimeError):
+    pass
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def _iso(dt):
+    return dt.isoformat()
+
+
+# --- resolving a pasted link into performances ---------------------------
+
+def resolve(url):
+    """[{source, event_code, perf_code, name, venue, starts_at, status}] for a
+    pasted link. A multi-date page returns every upcoming date to pick from."""
+    s = (url or "").strip()
+    if not s:
+        raise SeatmapError("Paste a ticketmaster.co.il or kupat.co.il link")
+    low = s.lower()
+    if "discover.ticketmaster.co.il" in low:
+        return _resolve_discover(s)
+    if "kupat.co.il" in low or re.fullmatch(r"\d+(/\d+)?", s):
+        return _resolve_kupat(s)
+    if "ticketmaster.co.il" in low or re.fullmatch(r"[A-Za-z][A-Za-z0-9]+(/\w+)?", s):
+        try:
+            ev, pf = tm.parse_url(s)
+        except tm.TicketmasterError as e:
+            raise SeatmapError(str(e)) from e
+        return _tm_dates(ev, None if pf == tm.EVENT_LEVEL_PERF else pf)
+    raise SeatmapError("Only ticketmaster.co.il and kupat.co.il have a seat map here")
+
+
+def _tm_dates(ev, only=None):
+    out = []
+    for p in tm.list_performances(ev):
+        pc = str(p.get("performanceCode") or "")
+        if only and pc != only:
+            continue
+        ms = p.get("performanceDate")
+        start = datetime.fromtimestamp(int(ms) / 1000, timezone.utc) if ms else None
+        if not only and start and start < _now() - KEEP_AFTER_SHOW:
+            continue
+        out.append({"source": "tm", "event_code": ev, "perf_code": pc,
+                    "name": (p.get("eventName") or "").strip() or ev,
+                    "venue": (p.get("venueName") or "").strip(),
+                    "starts_at": _iso(start) if start else None,
+                    "status": p.get("status") or ""})
+    if not out:
+        raise SeatmapError(f"No upcoming date found for {ev}" + (f"/{only}" if only else ""))
+    return out
+
+
+def _resolve_discover(url):
+    import tm_discover
+    slug, _ = tm_discover.parse_url(url)
+    payload = tm_discover._fetch_page(slug)
+    codes = []
+    for e in payload.get("entries") or []:
+        # Many pages leave eventcode empty and only link to the performance.
+        m = re.search(r"ticketmaster\.co\.il/(?:performance|event)/([A-Za-z0-9]+)", e.get("ticket_url") or "")
+        c = str(e.get("eventcode") or (m and m.group(1)) or "").strip().upper()
+        if c and c not in codes:
+            codes.append(c)
+    out = []
+    for c in codes:
+        try:
+            out += _tm_dates(c)
+        except (SeatmapError, tm.TicketmasterError):
+            continue
+    if not out:
+        raise SeatmapError("That page lists no date with a ticketmaster event code yet")
+    return out
+
+
+def _kupat_get(path):
+    req = urllib.request.Request(kupat.SITE_BASE + path, headers=kupat.REQUEST_HEADERS)
+    with urllib.request.urlopen(req, timeout=kupat.REQUEST_TIMEOUT) as r:
+        raw = r.read()
+        if r.headers.get("Content-Encoding") == "gzip":
+            raw = gzip.decompress(raw)
+    return json.loads(raw)
+
+
+def _kupat_start(text):
+    try:
+        return datetime.strptime((text or "")[:16], "%Y-%m-%d %H:%M").replace(
+            tzinfo=_IL).astimezone(timezone.utc)
+    except ValueError:
+        return None
+
+
+def _resolve_kupat(s):
+    m = re.search(r"/features/(\d+)", s) or re.match(r"\s*(\d+)", s)
+    if not m:
+        raise SeatmapError("That Kupat link has no /features/<id> in it. Open the show's booking page and copy that link")
+    fid = m.group(1)
+    p = re.search(r"[?&]prsntId=(\d+)", s) or re.fullmatch(r"\s*\d+/(\d+)\s*", s)
+    only = p.group(1) if p else None
+    rows = _kupat_get(f"/api/presentations/?featureIds={fid}&locationId=0&isHold=0").get("presentations") or []
+    out = []
+    for r in rows:
+        if str(r.get("featureId")) != fid or (only and str(r.get("id")) != only):
+            continue
+        start = _kupat_start(r.get("dateTime"))
+        out.append({"source": "kupat", "event_code": fid, "perf_code": str(r["id"]),
+                    "name": (r.get("featureName") or "").strip(),
+                    "venue": (r.get("venueName") or "").strip(),
+                    "starts_at": _iso(start) if start else None,
+                    "status": "soldout" if r.get("soldout") else ""})
+    if not out:
+        raise SeatmapError("Kupat lists no upcoming date for that link")
+    return out
+
+
+def map_id(source, event_code, perf_code):
+    return f"{source}:{event_code}/{perf_code}"
+
+
+def page_url(row):
+    mod = tm if row["source"] == "tm" else kupat
+    return mod.perf_url(row["event_code"], row["perf_code"])
+
+
+def add(d):
+    mid = map_id(d["source"], d["event_code"], d["perf_code"])
+    db.seatmap_add(mid, d, _iso(_now()))
+    return mid
+
+
+# --- Ticketmaster --------------------------------------------------------
+
+_TM_SOLD = {"BOOKED", "ISSUED", "ISSUED_TO_SEASON"}
+
+
+def _tm_json(path):
+    _s, raw = tm._http_get(f"{tm.API_HOST}{tm.ISM_PATH}/{path}")
+    p = json.loads(raw)
+    if p.get("status") != "SUCCESS":
+        raise SeatmapError(f"{path.split('/')[0]} said {p.get('status')}")
+    return p.get("data")
+
+
+def tm_seat_state(status, selectable, priced, on_sale):
+    """(state, tag) for one TM seat. tag is what the tooltip explains."""
+    if status in _TM_SOLD:
+        return "S", status.lower()
+    if status == "WTS_HOLD":
+        return "C", "cart"
+    if status != "AVAILABLE":
+        return "H", "boxoffice"
+    if not on_sale:
+        return "H", "closed"
+    if not selectable:
+        return "H", "allocation"
+    if not priced:
+        return "H", "noprice"
+    return "A", ""
+
+
+def tm_snapshot(ev, pf):
+    """{key: (state, tag)}, extra. Raises rather than return a doubtful read."""
+    status = tm.gate_status(ev, pf)
+    if status is None:
+        raise SeatmapError("performance status unreadable")
+    priced = tm.gate_priced(ev, pf)
+    if priced is None:
+        raise SeatmapError("price list unreadable")
+    sel = {(s.get("b"), str(s.get("r")), s.get("id")) for s in
+           (_tm_json(f"getAllSelectableSeats/{tm.CHANNEL}/{ev}/{pf}") or [])}
+    rows = _tm_json(f"getAllBlockSeats/{ev}/{pf}") or []
+    on_sale = status in tm._ON_SALE_STATUSES
+    seats = {}
+    for s in rows:
+        k = (s.get("b"), str(s.get("r")), s.get("id"))
+        seats["|".join(map(str, k))] = tm_seat_state(
+            s.get("s"), k in sel, k[0] in priced, on_sale)
+    return seats, {"status": status}
+
+
+def _tm_points(data):
+    """[(block, row, seat id, x, y)] out of one getBlockJson paper.js group."""
+    out = []
+
+    def walk(node):
+        if not (isinstance(node, list) and len(node) > 1 and isinstance(node[1], dict)):
+            return
+        q = node[1]
+        d = q.get("data") or {}
+        if d.get("seat") is not None and q.get("segments"):
+            pts = [s[0] if isinstance(s[0], list) else s for s in q["segments"]]
+            out.append((d.get("block"), str(d.get("row")), d["seat"],
+                        round(sum(p[0] for p in pts) / len(pts), 1),
+                        round(sum(p[1] for p in pts) / len(pts), 1)))
+        for c in q.get("children") or []:
+            walk(c)
+
+    walk(json.loads(data) if isinstance(data, str) else data)
+    return out
+
+
+def tm_layout(ev, pf, keys):
+    """Layout rows [block, row, seat, x, y] for `keys`, in a stable order."""
+    blocks = sorted({k.split("|", 1)[0] for k in keys})
+
+    def one(b):
+        try:
+            return _tm_points(_tm_json(f"getBlockJson/{ev}/{pf}/{b}"))
+        except Exception as e:
+            raise SeatmapError(f"seat positions for block {b}: {e}") from e
+
+    pos = {}
+    with cf.ThreadPoolExecutor(4) as ex:
+        for pts in ex.map(one, blocks):
+            for b, r, s, x, y in pts:
+                pos[f"{b}|{r}|{s}"] = (x, y)
+    out = []
+    for k in sorted(keys):
+        b, r, s = k.split("|")
+        out.append([b, r, s, *pos.get(k, (None, None))])
+    return out
+
+
+def tm_meta(ev, pf):
+    labels = tm.get_labels(ev, pf)
+    m = labels.get("meta") or {}
+    return {"name": m.get("eventName"), "venue": m.get("venueName"),
+            "blocks": {c: {"name": b.get("name") or c, "price": b.get("price")}
+                       for c, b in (labels.get("blocks") or {}).items()}}
+
+
+def tm_standing(ev, pf, blocks):
+    per = {}
+    for r in tm.fetch_ga_blocks(ev, pf):
+        g = per.setdefault(r.get("b") or "?", {"total": 0, "left": 0})
+        g["total"] = max(g["total"], int(r.get("t") or 0))
+        g["left"] += int(r.get("a") or 0)
+    return [{"block": b, "name": (blocks.get(b) or {}).get("name") or b, **g}
+            for b, g in sorted(per.items())]
+
+
+# --- Kupat ---------------------------------------------------------------
+
+_SEAT_W, _SEAT_H = 64, 80
+
+
+def _vals(x):
+    """Dict values in numeric key order (what the SPA's Object.keys gives)."""
+    if isinstance(x, dict):
+        return [x[k] for k in sorted(x, key=lambda k: (0, int(k)) if str(k).lstrip("-").isdigit() else (1, 0))]
+    return x or []
+
+
+def kupat_layout(plan):
+    """(rows, key by (section, x, y), sections). Mirrors the SPA's renderer:
+    a group is a container at section + group offset, rotated about its own
+    origin; seats step 64x80 with percent offsets (the Y offset accumulates
+    along a row, as it does there)."""
+    rows, index, sections = [], {}, {}
+    v2 = plan.get("version") == 2
+    for sid, sec in (plan.get("sections") or {}).items():
+        if not isinstance(sec, dict):
+            continue
+        code = str(sec.get("VenueSectionId", sid))
+        sections[code] = {"name": (sec.get("SectionName") or "").strip() or code, "seated": False}
+        ox = (sec.get("XCoordinate") or 0) + (sec.get("OffsetX") or 0)
+        oy = (sec.get("YCoordinate") or 0) + (sec.get("OffsetY") or 0)
+        for gi, g in enumerate(_vals(sec.get("groups"))):
+            if not isinstance(g, dict):
+                continue
+            gx = ox + (g.get("XCoordinate") or 0) + (g.get("offsetX") or 0)
+            gy = oy + (g.get("YCoordinate") or 0) + (g.get("offsetY") or 0)
+            a = math.radians((g if gi else sec).get("RotateAngle") or 0)
+            ca, sa = math.cos(a), math.sin(a)
+            for row in _vals(g.get("rows")):
+                last_y, ty = None, 0
+                for q in _vals(row.get("S") or row.get("seats") if isinstance(row, dict) else None):
+                    if not isinstance(q, list) or len(q) < 17:
+                        continue
+                    if v2 and len(q) > 18:
+                        tx, ty = q[17] or 0, q[18] or 0
+                    else:
+                        tx = (g.get("SeatXCoordinateOffset") or 0) + (q[15] - 1) * _SEAT_W
+                        if last_y != q[1]:
+                            ty = (g.get("SeatYCoordinateOffset") or 0) + (q[16] - 1) * _SEAT_H
+                        tx += _SEAT_W * (q[3] or 0) / 100
+                        ty += _SEAT_H * (q[4] or 0) / 100
+                    last_y = q[1]
+                    cx, cy = tx + _SEAT_W / 2, ty + _SEAT_W / 2
+                    # Grid position, not the label, is the identity: that's
+                    # what the live feed reports.
+                    key = f"{code}|{q[2]},{q[1]}"
+                    if key in index:
+                        continue
+                    index[key] = len(rows)
+                    rows.append([code, str(q[8]), str(q[9]),
+                                 round((gx + cx * ca - cy * sa) / 10, 1),
+                                 round((gy + cx * sa + cy * ca) / 10, 1),
+                                 f"{q[2]},{q[1]}", q[12]])
+                    sections[code]["seated"] = True
+    return rows, index, sections
+
+
+def kupat_live(rows, sections):
+    """Split seats-status rows into {seat key: ticket group} and standing
+    counts. Standing sections only ever show a small buy window."""
+    live, standing = {}, defaultdict(int)
+    for s in rows:
+        if not isinstance(s, list) or len(s) < 7 or s[6] != 1:
+            continue
+        code = str(s[0])
+        if (sections.get(code) or {}).get("seated"):
+            live[f"{code}|{s[2]},{s[3]}"] = s[5]
+        else:
+            standing[code] += 1
+    return live, dict(standing)
+
+
+def kupat_capture(session, fid, pid):
+    got = session.capture(
+        kupat.perf_url(fid, pid),
+        {"seats": lambda u: "/seats-status" in u and f"presentationId={pid}" in u,
+         "presentation": lambda u: f"/presentations/feature/{fid}/{pid}" in u,
+         "seatplan": lambda u: "/seats/seatplan" in u},
+        select_pid=pid)
+    miss = [k for k in ("seats", "presentation", "seatplan") if k not in got]
+    if miss:
+        raise SeatmapError(f"Kupat page didn't load its {', '.join(miss)}")
+    return ((got["seats"] or {}).get("seats") or [],
+            (got["presentation"] or {}).get("presentation") or {}, got["seatplan"] or {})
+
+
+# --- transitions ---------------------------------------------------------
+
+def neighbours(layout):
+    """index -> adjacent indices, by position on the map: next to each other
+    or directly in front/behind, same block. Printed numbers can't be used,
+    some blocks number seats across the whole block."""
+    by_block = defaultdict(list)
+    for i, s in enumerate(layout):
+        if s[3] is not None:
+            by_block[s[0]].append(i)
+    out = defaultdict(list)
+    for idx in by_block.values():
+        if len(idx) < 2:
+            continue
+        sample = idx[:: max(1, len(idx) // 40)]
+        near = sorted(min(math.dist(layout[i][3:5], layout[j][3:5]) for j in idx if j != i)
+                      for i in sample)
+        r = max(near[len(near) // 2], 0.1) * 1.6
+        grid = defaultdict(list)
+        for i in idx:
+            grid[int(layout[i][3] // r), int(layout[i][4] // r)].append(i)
+        for i in idx:
+            gx, gy = int(layout[i][3] // r), int(layout[i][4] // r)
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for j in grid.get((gx + dx, gy + dy), ()):
+                        if j != i and math.dist(layout[i][3:5], layout[j][3:5]) <= r:
+                            out[i].append(j)
+    return out
+
+
+def clusters(idx, near):
+    left, out = set(idx), []
+    while left:
+        stack, comp = [left.pop()], []
+        while stack:
+            i = stack.pop()
+            comp.append(i)
+            for j in near.get(i, ()):
+                if j in left:
+                    left.remove(j)
+                    stack.append(j)
+        out.append(sorted(comp))
+    return sorted(out, key=lambda c: (-len(c), c))
+
+
+def _is_bulk(cluster, total, ctx):
+    """Did the organiser move these, rather than buyers? See the docstring."""
+    if ctx["gap"] is None or ctx["gap"] > MAX_GAP_SECONDS:
+        return False
+    if len(cluster) >= (HOT_BULK_SEATS if ctx["hot"] else BULK_SEATS):
+        return True
+    return (not ctx["hot"] and ctx["pace"] is not None
+            and total >= BURST_SEATS and total >= 5 * max(1.0, ctx["pace"]))
+
+
+def step_tm(prev, raw, pend, now, ctx, near):
+    """New state string + changes for one TM read. `raw` is a state letter per
+    seat (None = seat vanished from the feed, kept as it was)."""
+    new, moves = list(prev), defaultdict(list)
+    for i, (p, r) in enumerate(zip(prev, raw)):
+        if r is None:
+            continue
+        if r == "H" and p in "AC":
+            since = pend.setdefault(str(i), now.timestamp())
+            if now.timestamp() - since < PULL_CONFIRM_SECONDS:
+                continue
+            r = "P"
+        elif r == "H" and p == "P":
+            continue
+        pend.pop(str(i), None)
+        if r == p:
+            continue
+        new[i] = r
+        if r == "A":
+            kind = {"C": "cart_back", "S": "returned"}.get(p, "released")
+        elif r == "C":
+            kind = "cart"
+        elif r == "S":
+            kind = "sold" if p in "AC" else "offline"
+        elif r == "P":
+            kind = "pulled"
+        else:
+            kind = "refund_held"
+        moves[kind, p, r].append(i)
+    out = []
+    for (kind, p, r), idx in moves.items():
+        direct = len(idx)
+        for c in clusters(idx, near):
+            k = "bulk" if kind == "sold" and p == "A" and _is_bulk(c, direct, ctx) else kind
+            out.append({"kind": k, "frm": p, "to": r, "seats": c})
+    return "".join(new), out
+
+
+def step_kupat(prev, live, pend, now, ctx, near):
+    """Same for a Kupat read, where `live` is the set of indices on sale."""
+    new, moves, gone = list(prev), defaultdict(list), []
+    ts = now.timestamp()
+    for i, p in enumerate(prev):
+        if i in live:
+            pend.pop(str(i), None)
+            if p != "A":
+                new[i] = "A"
+                kind = {"C": "cart_back", "S": "returned"}.get(p, "released")
+                # Not for sale when we started and back within a cart's
+                # lifetime: somebody's cart, not a release.
+                if p == "U" and ctx["age"] < CART_MINUTES * 60:
+                    kind = "cart_back"
+                moves[kind, p, "A"].append(i)
+        elif p == "A":
+            gone.append(i)
+        elif p == "C" and ts - pend.setdefault(str(i), ts) >= CART_MINUTES * 60:
+            pend.pop(str(i), None)
+            new[i] = "S"
+            moves["sold", "C", "S"].append(i)
+    out = []
+    for c in clusters(gone, near):
+        bulk = _is_bulk(c, len(gone), ctx)
+        for i in c:
+            new[i] = "P" if bulk else "C"
+            if not bulk:
+                pend[str(i)] = ts
+        out.append({"kind": "pulled" if bulk else "cart", "frm": "A",
+                    "to": "P" if bulk else "C", "seats": c})
+    for (kind, p, r), idx in moves.items():
+        out += [{"kind": kind, "frm": p, "to": r, "seats": c} for c in clusters(idx, near)]
+    return "".join(new), out
+
+
+def tally(state):
+    return {s: state.count(s) for s in STATES}
+
+
+# --- one check -----------------------------------------------------------
+
+_near_cache = {}
+
+
+def _near(mid, layout):
+    hit = _near_cache.get(mid)
+    if not hit or hit[0] != len(layout):
+        hit = _near_cache[mid] = (len(layout), neighbours(layout))
+    return hit[1]
+
+
+def _context(row, now):
+    last = row["last_ok_at"] and datetime.fromisoformat(row["last_ok_at"])
+    first = row["baseline_at"] and datetime.fromisoformat(row["baseline_at"])
+    gap = (now - last).total_seconds() if last else None
+    age = (now - first).total_seconds() if first else 0
+    left, released = db.seatmap_recent(row["id"], _iso(now - timedelta(minutes=HOT_MINUTES)))
+    pace = left / (min(age, HOT_MINUTES * 60) / gap) if gap and age > 15 * 60 else None
+    return {"gap": gap, "age": age, "pace": pace,
+            "hot": released >= BURST_SEATS or (row["sale_opened_at"] or "") > _iso(now - timedelta(minutes=HOT_MINUTES))}
+
+
+def _check_tm(row, now):
+    ev, pf = row["event_code"], row["perf_code"]
+    seats, extra = tm_snapshot(ev, pf)
+    meta = row["meta"]
+    layout = row["layout"]
+    if not seats and layout:
+        raise SeatmapError("the seat feed came back empty")
+    keys = [f"{s[0]}|{s[1]}|{s[2]}" for s in layout]
+    known = set(keys)
+    fresh = [k for k in seats if k not in known]
+    if fresh:
+        # First read, or the organiser added seats: append, so stored indices
+        # keep meaning the same seat.
+        more = tm_layout(ev, pf, fresh)
+        layout = layout + more
+        keys += [f"{s[0]}|{s[1]}|{s[2]}" for s in more]
+    slow = meta.get("slow_at") or 0
+    if fresh or now.timestamp() - slow > 300:
+        try:
+            got = {k: v for k, v in tm_meta(ev, pf).items() if v}
+            # A block that sells out drops off the price list and comes back as
+            # its bare code: keep the name and price it had.
+            for c, b in (meta.get("blocks") or {}).items():
+                if (got.get("blocks") or {}).get(c, {}).get("name", c) == c:
+                    got.setdefault("blocks", {})[c] = b
+            meta = {**meta, **got}
+            meta["standing"] = tm_standing(ev, pf, meta.get("blocks") or {})
+            meta["slow_at"] = now.timestamp()
+        except Exception as e:
+            print(f"[seatmap] {row['id']} labels: {type(e).__name__}: {e}")
+    meta["status"] = extra["status"]
+    raw = [seats[k][0] if k in seats else None for k in keys]
+    tags = [seats[k][1] if k in seats else "" for k in keys]
+    prev = row["state"] or ""
+    opened = extra["status"] in tm._ON_SALE_STATUSES
+    if not row["baseline_at"]:
+        return layout, "".join(r or "H" for r in raw), [], {}, tags, meta, opened
+    prev = prev + "H" * (len(keys) - len(prev))
+    pend = row["pend"]
+    state, changes = step_tm(prev, raw, pend, now, _context(row, now), _near(row["id"], layout))
+    return layout, state, changes, pend, tags, meta, opened
+
+
+def _check_kupat(row, now, session):
+    fid, pid = row["event_code"], row["perf_code"]
+    status, pres, plan = kupat_capture(session, fid, pid)
+    fresh_layout, _i, sections = kupat_layout(plan)
+    live, standing = kupat_live(status, sections)
+    prices = {}
+    for lv in pres.get("priceLevels") or []:
+        if lv.get("ticketGroupId") is not None:
+            prices[str(lv["ticketGroupId"])] = {
+                "name": lv.get("name"), "price": lv.get("minPrice") or lv.get("maxPrice")}
+    old = row["layout"]
+    keys = {f"{s[0]}|{s[5]}": i for i, s in enumerate(old)}
+    layout = old + [s for s in fresh_layout if f"{s[0]}|{s[5]}" not in keys]
+    keys = {f"{s[0]}|{s[5]}": i for i, s in enumerate(layout)}
+    lost = [k for k in live if k not in keys]
+    if lost and len(lost) > len(live) * 0.02:
+        raise SeatmapError(f"{len(lost)} of {len(live)} live seats aren't on the seat plan")
+    on = {keys[k] for k in live if k in keys}
+    avail = pres.get("availSeats")
+    prev = row["state"] or ""
+    if not on and prev.count("A") and not pres.get("soldout") and avail:
+        raise SeatmapError("Kupat returned no seats while saying some are left")
+    start = _kupat_start(pres.get("ticketSaleStart"))
+    unopened = bool(start and start > now)
+    meta = {**row["meta"], "name": (pres.get("featureName") or "").strip(),
+            "venue": (pres.get("venueName") or "").strip(), "prices": prices,
+            "blocks": {c: {"name": s["name"]} for c, s in sections.items()},
+            "status": "soldout" if pres.get("soldout") else ("not_yet" if unopened else "onsale"),
+            "avail": avail, "sale_start": _iso(start) if start else None,
+            "standing": [{"block": c, "name": sections[c]["name"] if c in sections else c,
+                          "left": n, "window": n >= kupat.STANDING_WINDOW}
+                         for c, n in sorted(standing.items())]}
+    tags = [str(live.get(f"{s[0]}|{s[5]}", s[6]) or "") for s in layout]
+    if not row["baseline_at"]:
+        # Nothing on sale and the sale hasn't opened: every seat is known to be
+        # unreleased. Any other start leaves the rest of the house unknown.
+        rest = "H" if unopened and not on else "U"
+        meta["from_start"] = rest == "H"
+        return layout, "".join("A" if i in on else rest for i in range(len(layout))), [], {}, tags, meta, not unopened
+    prev = prev + ("H" if meta.get("from_start") else "U") * (len(layout) - len(prev))
+    pend = row["pend"]
+    state, changes = step_kupat(prev, on, pend, now, _context(row, now), _near(row["id"], layout))
+    return layout, state, changes, pend, tags, meta, not unopened
+
+
+def check(row, session=None):
+    """Read one map and store what changed. Returns the number of changes."""
+    now = _now()
+    try:
+        if row["source"] == "tm":
+            res = _check_tm(row, now)
+        else:
+            res = _check_kupat(row, now, session)
+    except Exception as e:
+        db.seatmap_error(row["id"], f"{type(e).__name__}: {e}"[:400], _iso(now))
+        raise
+    layout, state, changes, pend, tags, meta, opened = res
+    db.seatmap_store(row, layout, state, changes, pend, tags, meta, tally(state), _iso(now),
+                     opened=opened, counts_min_seconds=COUNTS_MIN_SECONDS)
+    return len(changes)
+
+
+_locks = {"tm": threading.Lock(), "kupat": threading.Lock()}
+last_tick = {"tm": {}, "kupat": {}}
+
+
+def reset_lock(source):
+    """For the job watchdog: a read it gave up on must not block every later one."""
+    _locks[source] = threading.Lock()
+
+
+def due(source):
+    cutoff = _iso(_now() - KEEP_AFTER_SHOW)
+    return [r["id"] for r in db.seatmap_list() if r["source"] == source and not r["paused"]
+            and not (r["starts_at"] and r["starts_at"] < cutoff)]
+
+
+def tick(source, only=None):
+    """Check every due map of one source. No-op while a tick is running."""
+    lock = _locks[source]
+    if not lock.acquire(blocking=False):
+        return None
+    t0, errors, n = time.time(), {}, 0
+    try:
+        ids = [i for i in due(source) if only is None or i == only]
+        if not ids:
+            return 0
+
+        def one(mid, session=None):
+            row = db.seatmap_get(mid)
+            if not row:
+                return 0
+            try:
+                return check(row, session)
+            except Exception as e:
+                errors[mid] = f"{type(e).__name__}: {e}"
+                print(f"[seatmap] {mid}: {errors[mid]}")
+                return 0
+
+        if source == "tm":
+            with cf.ThreadPoolExecutor(3) as ex:
+                n = sum(ex.map(one, ids))
+        else:
+            # Own browser: kupat.shared_session() belongs to the drop checker's
+            # thread and Playwright objects can't cross threads.
+            try:
+                with kupat.BrowserSession() as session:
+                    n = sum(one(i, session) for i in ids)
+            except kupat.KupatError as e:
+                for i in ids:
+                    db.seatmap_error(i, str(e), _iso(_now()))
+                raise
+        return n
+    finally:
+        last_tick[source] = {"at": _iso(_now()), "seconds": round(time.time() - t0, 1),
+                             "changes": n, "errors": errors}
+        lock.release()
+
+
+# --- what the page reads -------------------------------------------------
+
+def summary(row, changes_since=None):
+    c = row["counts"] or {}
+    seats = sum(c.values())
+    out = {k: row[k] for k in ("id", "source", "event_code", "perf_code", "starts_at", "paused",
+                               "added_at", "baseline_at", "last_ok_at", "last_error", "last_error_at")}
+    meta = row["meta"]
+    out.update(name=meta.get("name") or row["name"], venue=meta.get("venue") or row["venue"],
+               url=page_url(row), status=meta.get("status"), counts=c, seats=seats,
+               released=c.get("A", 0) + c.get("C", 0) + c.get("S", 0),
+               unreleased=c.get("H", 0) + c.get("P", 0), unknown=c.get("U", 0),
+               ended=bool(row["starts_at"] and row["starts_at"] < _iso(_now() - KEEP_AFTER_SHOW)))
+    return out
+
+
+def windows(mid):
+    now = _now()
+    return {k: db.seatmap_net_sold(mid, _iso(now - timedelta(hours=h)))
+            for k, h in (("1h", 1), ("24h", 24), ("7d", 168))}
+
+
+def detail(mid):
+    row = db.seatmap_get(mid)
+    if not row:
+        return None
+    out = summary(row)
+    m = row["meta"]
+    tags = row["tags"] or []
+    names = sorted(set(tags))
+    pos = {t: i for i, t in enumerate(names)}
+    out.update(layout=[s[:5] for s in row["layout"]], state=row["state"] or "",
+               baseline=row["baseline"] or "", tag_names=names, tags=[pos[t] for t in tags],
+               blocks=m.get("blocks") or {}, prices=m.get("prices") or {},
+               standing=m.get("standing") or [], avail=m.get("avail"),
+               sale_start=m.get("sale_start"), from_start=m.get("from_start"),
+               changes=db.seatmap_changes(mid), series=db.seatmap_counts(mid), sold=windows(mid),
+               rules={"bulk": BULK_SEATS, "cart_minutes": CART_MINUTES})
+    return out
+
+
+def updates(mid, since):
+    """Changes after change id `since`, for the page's refresh. `state` is only
+    a checksum-by-content: the page replaces its copy with it."""
+    row = db.seatmap_get(mid)
+    if not row:
+        return None
+    return {**summary(row), "seats_n": len(row["layout"]), "state": row["state"] or "",
+            "changes": db.seatmap_changes(mid, since), "sold": windows(mid),
+            "standing": row["meta"].get("standing") or [], "avail": row["meta"].get("avail"),
+            "series": db.seatmap_counts(mid)}
+
+
+def _cli(argv):
+    sys.stdout.reconfigure(encoding="utf-8")
+    db.init()
+    if "--add" in argv:
+        for d in resolve(argv[argv.index("--add") + 1]):
+            print("added", add(d), d["name"], d["starts_at"])
+    elif "--remove" in argv:
+        db.seatmap_remove(argv[argv.index("--remove") + 1])
+    elif "--tick" in argv:
+        rest = argv[argv.index("--tick") + 1:]
+        for s in rest or ("tm", "kupat"):
+            print(s, tick(s), last_tick[s])
+    for r in db.seatmap_list():
+        s = summary(r)
+        print(s["id"], s["name"], s["starts_at"], s["counts"], s["last_error"] or "")
+
+
+if __name__ == "__main__":
+    _cli(sys.argv[1:])
