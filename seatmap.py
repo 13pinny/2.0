@@ -40,7 +40,8 @@ is just gone. So the reason is inferred, from the shape of what left:
     comes back before that it was an abandoned cart.
 Right after a release people really do empty whole rows between two reads, so
 the thresholds are raised for HOT_MINUTES (see _is_bulk). A read after a gap
-longer than MAX_GAP_SECONDS says nothing about speed and never counts as bulk.
+longer than MAX_GAP_SECONDS says little about speed: only a cluster of
+HOT_BULK_SEATS on a calm show counts as bulk then, and nothing after 15 min.
 
 Kupat trap: positions 2/3 of a seats-status row are the seat's X/Y GRID
 coordinate (the SPA names them XCoordinate / YCoordinate), NOT the printed seat
@@ -54,6 +55,9 @@ stage when the page asks, and the stored positions stay as published. Kupat: the
 same formula as the site's own renderer.
 
 A failed or suspicious read raises and leaves the stored state alone.
+
+NEW KUPAT SHOWS are added on their own (auto_add), because Kupat can't be asked
+about the past: a show followed from before its sale has no unknown seats.
 
 CLI:  python seatmap.py --add "<url>" | --list | --tick [tm|kupat] | --remove <id>
 """
@@ -88,6 +92,12 @@ MAX_GAP_SECONDS = 180
 PULL_CONFIRM_SECONDS = 45
 KEEP_AFTER_SHOW = timedelta(hours=3)
 COUNTS_MIN_SECONDS = 60
+# Kupat shows added by auto_add. Reading one takes ~4s of browser, one at a
+# time, so they aren't all read every minute like hand-added ones.
+AUTO_BUDGET_SECONDS = 45     # of each minute's tick, after the hand-added ones
+AUTO_EVERY = 110             # keeps the gap under MAX_GAP_SECONDS on a 60s tick
+AUTO_WAIT = {"not_yet": 30 * 60, "soldout": 5 * 60, "error": 10 * 60}
+LONG_GAP_SECONDS = 15 * 60
 STATES = "ACSHPU"
 SOLD_KINDS = ("sold", "bulk", "offline")
 _IL = ZoneInfo("Asia/Jerusalem")
@@ -169,9 +179,9 @@ def _resolve_discover(url):
     return out
 
 
-def _kupat_get(path):
+def _kupat_get(path, timeout=None):
     req = urllib.request.Request(kupat.SITE_BASE + path, headers=kupat.REQUEST_HEADERS)
-    with urllib.request.urlopen(req, timeout=kupat.REQUEST_TIMEOUT) as r:
+    with urllib.request.urlopen(req, timeout=timeout or kupat.REQUEST_TIMEOUT) as r:
         raw = r.read()
         if r.headers.get("Content-Encoding") == "gzip":
             raw = gzip.decompress(raw)
@@ -222,6 +232,81 @@ def add(d):
     mid = map_id(d["source"], d["event_code"], d["perf_code"])
     db.seatmap_add(mid, d, _iso(_now()))
     return mid
+
+
+# --- new Kupat shows, added on their own ----------------------------------
+
+AUTO_ON, AUTO_KNOWN = "seatmap_kupat_auto", "seatmap_kupat_known"
+
+
+def auto_on():
+    return db.setting_get_bool(AUTO_ON, default=True)
+
+
+def set_auto(on):
+    """Switching it back on starts over: only shows announced from then on."""
+    if on and not auto_on():
+        db.setting_set(AUTO_KNOWN, "", _iso(_now()))
+    db.setting_set(AUTO_ON, "1" if on else "0", _iso(_now()))
+
+
+def auto_add():
+    """Track every Kupat date that wasn't listed before. The first run only
+    remembers what is listed. A removed map stays removed: its date is known.
+    Dates without a seat plan (standing only) have nothing to map."""
+    if not auto_on():
+        return []
+    # ~1 MB that the server can take a minute to stream, hence its own job.
+    body = _kupat_get("/api/presentations/?locationId=0&isHold=0", timeout=120)
+    rows = [r for r in body.get("presentations") or []
+            if isinstance(r, dict) and r.get("id") is not None and r.get("featureId") is not None]
+    if not rows:
+        raise SeatmapError("Kupat's list of shows came back empty")
+    now, raw = _now(), db.setting_get(AUTO_KNOWN)
+    if not raw:
+        db.setting_set(AUTO_KNOWN, json.dumps(sorted(str(r["id"]) for r in rows)), _iso(now))
+        return []
+    known, added, new = set(json.loads(raw)), [], []
+    for r in rows:
+        pid, start = str(r["id"]), _kupat_start(r.get("dateTime"))
+        if pid in known or not r.get("reservedSectionsCount") or (start and start < now):
+            continue
+        new.append(pid)
+        sale = _kupat_start(r.get("ticketSaleStart"))
+        d = {"source": "kupat", "event_code": str(r["featureId"]), "perf_code": pid,
+             "name": (r.get("featureName") or "").strip(), "venue": (r.get("venueName") or "").strip(),
+             "starts_at": _iso(start) if start else None,
+             "meta": {"sale_start": _iso(sale) if sale else None}}
+        mid = map_id("kupat", d["event_code"], pid)
+        if db.seatmap_add_auto(mid, d, _iso(now)):
+            added.append(mid)
+    if new:
+        db.setting_set(AUTO_KNOWN, json.dumps(sorted(known | set(new))), _iso(now))
+    return added
+
+
+def auto_wait(row, now):
+    """Seconds an automatically added map can go between reads."""
+    ago = lambda s: (now - datetime.fromisoformat(s)).total_seconds() if s else None
+    sale, opened = ago(row["meta"].get("sale_start")), ago(row["sale_opened_at"])
+    near = (sale is not None and -300 <= sale < 7200) or (opened is not None and opened < 7200)
+    if row["last_error"]:
+        return 120 if near else AUTO_WAIT["error"]
+    if near or not row["baseline_at"]:
+        return 0
+    return AUTO_WAIT.get(row["meta"].get("status"), AUTO_EVERY)
+
+
+def auto_due(rows, now):
+    """The automatic maps to read now, the most overdue first."""
+    out = []
+    for r in rows:
+        last = max(filter(None, (r["last_ok_at"], r["last_error_at"])), default=None)
+        since = (now - datetime.fromisoformat(last)).total_seconds() if last else 1e9
+        wait = auto_wait(r, now)
+        if since >= wait:
+            out.append((since / max(wait, 50), r["id"]))
+    return [i for _, i in sorted(out, reverse=True)]
 
 
 # --- Ticketmaster --------------------------------------------------------
@@ -516,8 +601,10 @@ def clusters(idx, near):
 
 def _is_bulk(cluster, total, ctx):
     """Did the organiser move these, rather than buyers? See the docstring."""
-    if ctx["gap"] is None or ctx["gap"] > MAX_GAP_SECONDS:
+    if ctx["gap"] is None or ctx["gap"] > LONG_GAP_SECONDS:
         return False
+    if ctx["gap"] > MAX_GAP_SECONDS:                    # says little about speed
+        return not ctx["hot"] and len(cluster) >= HOT_BULK_SEATS
     if len(cluster) >= (HOT_BULK_SEATS if ctx["hot"] else BULK_SEATS):
         return True
     return (not ctx["hot"] and ctx["pace"] is not None
@@ -759,9 +846,12 @@ def reset_lock(source):
 
 
 def due(source):
-    cutoff = _iso(_now() - KEEP_AFTER_SHOW)
-    return [r["id"] for r in db.seatmap_list() if r["source"] == source and not r["paused"]
+    """Map ids to read now: (hand-added, automatic)."""
+    now = _now()
+    cutoff = _iso(now - KEEP_AFTER_SHOW)
+    rows = [r for r in db.seatmap_list() if r["source"] == source and not r["paused"]
             and not (r["starts_at"] and r["starts_at"] < cutoff)]
+    return [r["id"] for r in rows if not r["auto"]], auto_due([r for r in rows if r["auto"]], now)
 
 
 def tick(source, only=None):
@@ -771,7 +861,10 @@ def tick(source, only=None):
         return None
     t0, errors, n = time.time(), {}, 0
     try:
-        ids = [i for i in due(source) if only is None or i == only]
+        ids, auto = due(source)
+        if only is not None:
+            ids, auto = [i for i in ids + auto if i == only], []
+        ids += auto
         if not ids:
             return 0
 
@@ -794,7 +887,13 @@ def tick(source, only=None):
             # thread and Playwright objects can't cross threads.
             try:
                 with kupat.BrowserSession() as session:
-                    n = sum(one(i, session) for i in ids)
+                    first = len(ids) - len(auto)
+                    n = sum(one(i, session) for i in ids[:first])
+                    stop = time.time() + AUTO_BUDGET_SECONDS
+                    for i in auto:
+                        if time.time() > stop:
+                            break                       # the rest are first next time
+                        n += one(i, session)
             except kupat.KupatError as e:
                 for i in ids:
                     db.seatmap_error(i, str(e), _iso(_now()))
@@ -813,7 +912,7 @@ def summary(row, changes_since=None):
     issued = c.get("I", 0)                              # already inside S
     seats = sum(c.values()) - issued
     out = {k: row[k] for k in ("id", "source", "event_code", "perf_code", "starts_at", "paused",
-                               "added_at", "baseline_at", "last_ok_at", "last_error", "last_error_at")}
+                               "added_at", "baseline_at", "last_ok_at", "last_error", "last_error_at", "auto")}
     meta = row["meta"]
     out.update(name=meta.get("name") or row["name"], venue=meta.get("venue") or row["venue"],
                url=page_url(row), status=meta.get("status"), counts=c, seats=seats,

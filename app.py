@@ -393,6 +393,23 @@ def run_seatmap_kupat():
     seatmap.tick("kupat")
 
 
+# New Kupat dates start being mapped on their own (switch on /seatmap).
+SEATMAP_AUTO_MINUTES = max(1, int(os.getenv("KARTIS_SEATMAP_AUTO_MINUTES") or 5))
+_last_seatmap_auto = {}
+
+
+def run_seatmap_auto():
+    now = datetime.now(timezone.utc).isoformat()
+    try:
+        added = seatmap.auto_add()
+        _last_seatmap_auto.update(at=now, error=None, added=added)
+        for mid in added:
+            print(f"[seatmap] new Kupat show, now tracked: {mid}")
+    except Exception as e:
+        _last_seatmap_auto.update(at=now, error=f"{type(e).__name__}: {e}")
+        print(f"[seatmap] looking for new Kupat shows failed: {e}")
+
+
 def run_mail_intake():
     if not _intake_lock.acquire(blocking=False):
         return
@@ -8534,6 +8551,7 @@ def seatmap_page():
 def api_seatmap():
     return jsonify({"maps": [seatmap.summary(r) for r in db.seatmap_list()],
                     "enabled": SEATMAP_ENABLED, "last_tick": seatmap.last_tick,
+                    "auto_kupat": seatmap.auto_on(), "auto_last": _last_seatmap_auto,
                     "every": {"tm": SEATMAP_TM_SECONDS, "kupat": SEATMAP_KUPAT_SECONDS}})
 
 
@@ -8579,6 +8597,19 @@ def api_seatmap_add():
             threading.Thread(target=run_seatmap_tm if src == "tm" else run_seatmap_kupat,
                              daemon=True).start()
     return jsonify({"added": ids})
+
+
+@app.route("/api/seatmap/auto", methods=["POST"])
+def api_seatmap_auto():
+    """Body {on}: whether new Kupat shows are added on their own."""
+    from flask import request
+    on = (request.get_json(silent=True) or {}).get("on")
+    if not isinstance(on, bool):
+        return jsonify({"error": "on must be true or false"}), 400
+    seatmap.set_auto(on)
+    if on and SEATMAP_ENABLED:      # "from now on" starts now, not at the next run
+        threading.Thread(target=run_seatmap_auto, daemon=True).start()
+    return jsonify({"on": on})
 
 
 @app.route("/api/seatmap/action", methods=["POST"])
@@ -11379,6 +11410,8 @@ if SEATMAP_ENABLED:
                                         on_abandon=lambda _s: seatmap.reset_lock("kupat")), "interval",
                       seconds=SEATMAP_KUPAT_SECONDS, id="seatmap_kupat",
                       start_date=datetime.now() + timedelta(seconds=70), max_instances=1, coalesce=True)
+    scheduler.add_job(run_seatmap_auto, "interval", minutes=SEATMAP_AUTO_MINUTES, id="seatmap_auto",
+                      start_date=datetime.now() + timedelta(seconds=25), max_instances=1, coalesce=True)
 else:
     print("[seatmap] disabled via KARTIS_SEATMAP_ENABLED=0 — it runs elsewhere (e.g. the VPS)")
 if DICE_FOLLOW_ENABLED:
