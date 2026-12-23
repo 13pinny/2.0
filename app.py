@@ -57,6 +57,7 @@ import pacha_estimate
 import pacha_events
 import pacha_tickets
 import scraper
+import seatmap
 import series
 import tickchak
 import trends
@@ -372,6 +373,24 @@ _last_market = {"at": None, "counts": {}, "errors": {}, "entities": 0,
 _market_lock = threading.Lock()
 MARKET_INTERVAL_MINUTES = int(os.getenv("KARTIS_MARKET_INTERVAL_MINUTES") or 60)
 MARKET_ENABLED = (os.getenv("KARTIS_MARKET_ENABLED") or "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+# Live seat maps (/seatmap, seatmap.py): every seat of the tracked TM-IL and
+# Kupat performances. TM is plain HTTP, so it is read often enough to tell a
+# block being pulled from people buying; Kupat loads its booking page in a
+# browser. Runs where the EDM monitor does unless overridden.
+SEATMAP_ENABLED = (os.getenv("KARTIS_SEATMAP_ENABLED")
+                   or ("1" if EDM_MONITOR_ENABLED else "0")).strip().lower() not in ("0", "false", "no", "off")
+SEATMAP_TM_SECONDS = max(5, int(os.getenv("KARTIS_SEATMAP_TM_SECONDS") or 10))
+SEATMAP_KUPAT_SECONDS = max(30, int(os.getenv("KARTIS_SEATMAP_KUPAT_SECONDS") or 60))
+
+
+def run_seatmap_tm():
+    seatmap.tick("tm")
+
+
+def run_seatmap_kupat():
+    seatmap.tick("kupat")
 
 
 def run_mail_intake():
@@ -8506,6 +8525,76 @@ def api_events_health_status():
                     "interval_minutes": EVENTS_HEALTH_MINUTES})
 
 
+@app.route("/seatmap")
+def seatmap_page():
+    return render_template("seatmap.html")
+
+
+@app.route("/api/seatmap")
+def api_seatmap():
+    return jsonify({"maps": [seatmap.summary(r) for r in db.seatmap_list()],
+                    "enabled": SEATMAP_ENABLED, "last_tick": seatmap.last_tick,
+                    "every": {"tm": SEATMAP_TM_SECONDS, "kupat": SEATMAP_KUPAT_SECONDS}})
+
+
+@app.route("/api/seatmap/map")
+def api_seatmap_map():
+    """One map. ?id=tm:MMM39/001 for everything (gzipped: a full arena with
+    history is a few MB of JSON); &since=<change id> for just what's new."""
+    import gzip
+    from flask import Response, request
+    mid = request.args.get("id") or ""
+    since = request.args.get("since", type=int)
+    body = seatmap.detail(mid) if since is None else seatmap.updates(mid, since)
+    if body is None:
+        return jsonify({"error": "That map isn't tracked"}), 404
+    raw = json.dumps(body, ensure_ascii=False).encode()
+    if "gzip" not in (request.headers.get("Accept-Encoding") or ""):
+        return Response(raw, mimetype="application/json")
+    return Response(gzip.compress(raw, 5), mimetype="application/json",
+                    headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
+
+
+@app.route("/api/seatmap/add", methods=["POST"])
+def api_seatmap_add():
+    """Body {url} -> tracks it, or {dates: [...]} to pick from when the link
+    covers several; then {url, perfs: ["MMM39/001", ...]} tracks the picked."""
+    from flask import request
+    body = request.get_json(silent=True) or {}
+    try:
+        dates = seatmap.resolve(body.get("url"))
+    except Exception as e:
+        return jsonify({"error": str(e) or type(e).__name__}), 400
+    picked = body.get("perfs")
+    if picked is not None:
+        dates = [d for d in dates if f"{d['event_code']}/{d['perf_code']}" in picked]
+        if not dates:
+            return jsonify({"error": "Pick at least one date"}), 400
+    elif len(dates) > 1:
+        return jsonify({"dates": dates})
+    ids = [seatmap.add(d) for d in dates]
+    if SEATMAP_ENABLED:
+        # First read now rather than at the next tick; a no-op if one is running.
+        for src in {d["source"] for d in dates}:
+            threading.Thread(target=run_seatmap_tm if src == "tm" else run_seatmap_kupat,
+                             daemon=True).start()
+    return jsonify({"added": ids})
+
+
+@app.route("/api/seatmap/action", methods=["POST"])
+def api_seatmap_action():
+    from flask import request
+    body = request.get_json(silent=True) or {}
+    mid, action = body.get("id") or "", body.get("action")
+    if action in ("pause", "resume"):
+        ok = db.seatmap_set_paused(mid, action == "pause")
+    elif action == "remove":
+        ok = db.seatmap_remove(mid)
+    else:
+        return jsonify({"error": "action must be pause, resume or remove"}), 400
+    return jsonify({"ok": True}) if ok else (jsonify({"error": "That map isn't tracked"}), 404)
+
+
 @app.route("/events")
 def events_page():
     return render_template("events.html")
@@ -11283,6 +11372,15 @@ if EDM_MONITOR_ENABLED:
                       start_date=datetime.now() + timedelta(minutes=3))
 else:
     print("[edm] disabled via KARTIS_EDM_MONITOR_ENABLED=0 — the monitor runs elsewhere (e.g. the VPS)")
+if SEATMAP_ENABLED:
+    scheduler.add_job(run_seatmap_tm, "interval", seconds=SEATMAP_TM_SECONDS, id="seatmap_tm",
+                      start_date=datetime.now() + timedelta(seconds=40), max_instances=1, coalesce=True)
+    scheduler.add_job(_fresh_thread_job(run_seatmap_kupat, SEATMAP_KUPAT_SECONDS,
+                                        on_abandon=lambda _s: seatmap.reset_lock("kupat")), "interval",
+                      seconds=SEATMAP_KUPAT_SECONDS, id="seatmap_kupat",
+                      start_date=datetime.now() + timedelta(seconds=70), max_instances=1, coalesce=True)
+else:
+    print("[seatmap] disabled via KARTIS_SEATMAP_ENABLED=0 — it runs elsewhere (e.g. the VPS)")
 if DICE_FOLLOW_ENABLED:
     scheduler.add_job(run_dice_follow, "interval", minutes=1, id="dice_follow",
                       start_date=datetime.now() + timedelta(minutes=2))

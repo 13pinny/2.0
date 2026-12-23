@@ -10,14 +10,24 @@ small REST API. Three endpoints matter:
       → event metadata: featureName, venueName, dateTime, priceLevels,
         seatplanId, venueId.
   GET /api/seats/seatplan?seatplanId={spId}&venueId={vId}
-      → full venue layout (~370 KB) — we only use it for the
-        sectionId → SectionName map. Cached on disk per (seatplan, venue).
+      → full venue layout (~370 KB): section names, and the printed row /
+        seat label of every seat.
 
 The seats-status response is a positional array per seat:
-  [sectionId, ?, seatLabel, rowLabel, -1, ticketGroupId, ?, seatLabel, rowLabel]
+  [sectionId, ?, gridX, gridY, -1, ticketGroupId, ?, gridX, gridY]
 
-We only use sectionId, rowLabel, seatLabel, ticketGroupId. The repeated
-positions appear to be a serialization quirk of the kupat backend.
+gridX / gridY are the seat's place on the drawn map, NOT what is printed on
+the ticket. At Menorah the hall rows run backwards (gridY 1 = row 18) and at
+most venues the seat number differs too. The printed labels only exist in
+the seatplan, whose seats are arrays with gridY at [1], gridX at [2], row at
+[8] and seat at [9]. (gridX, gridY) is unique within a section. So:
+
+  * `row` / `seat` are the printed labels: what pings show and what the
+    `max_row` filter reads.
+  * `_key` is the grid position: what gets stored and diffed. A missed
+    seatplan therefore can't change a seat's identity and re-ping it.
+  * `_col` is gridX: what the seats-together filter counts on, since
+    neighbours are always one apart there while printed numbers aren't.
 
 Two traps that silently blind the watcher if you get them wrong:
 
@@ -173,6 +183,65 @@ def _ga_status(presentation):
 
 class KupatError(RuntimeError):
     pass
+
+
+def _values(x):
+    return list(x.values()) if isinstance(x, dict) else (x or [])
+
+
+def _plan_labels(seatplan):
+    """{"section|gridY|gridX": [printed row, printed seat]}."""
+    out = {}
+    for sid, sec in ((seatplan or {}).get("sections") or {}).items():
+        if not isinstance(sec, dict):
+            continue
+        code = str(sec.get("VenueSectionId", sid))
+        for group in _values(sec.get("groups")):
+            for row in _values(group.get("rows")) if isinstance(group, dict) else []:
+                if not isinstance(row, dict):
+                    continue
+                for q in _values(row.get("S") or row.get("seats")):
+                    if isinstance(q, list) and len(q) > 9:
+                        out.setdefault(f"{code}|{q[1]}|{q[2]}", [str(q[8]), str(q[9])])
+    return out
+
+
+def _plan_matches(presentation, seatplan):
+    """False when the plan belongs to another date of the event: dates can be
+    at different venues, and the SPA may load its default date's plan first."""
+    want = (presentation.get("venueId"), presentation.get("seatplanId"))
+    if None in want:
+        return True
+    for sec in ((seatplan or {}).get("sections") or {}).values():
+        if isinstance(sec, dict):
+            got = (sec.get("VenueId"), sec.get("VenueSeatPlanId"))
+            return None in got or tuple(map(str, got)) == tuple(map(str, want))
+    return True
+
+
+_seat_labels = {}  # {"feature/presentation": _plan_labels()}
+
+
+def _labels_for(feature_id, presentation_id, presentation, seatplan):
+    """Printed labels from this load's seatplan, else the last good ones.
+    None when this show's plan has never been read."""
+    key = _seated_key(feature_id, presentation_id)
+    path = CACHE_DIR / f"kupat_{feature_id}_{presentation_id}_seats.json"
+    if key not in _seat_labels:
+        try:
+            _seat_labels[key] = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    if seatplan and _plan_matches(presentation, seatplan):
+        fresh = _plan_labels(seatplan)
+        if fresh != _seat_labels.get(key):
+            _seat_labels[key] = fresh
+            try:
+                CACHE_DIR.mkdir(exist_ok=True)
+                path.write_text(json.dumps(fresh, ensure_ascii=False), encoding="utf-8")
+            except OSError:
+                pass
+    return _seat_labels.get(key)
 
 
 class BrowserSession:
@@ -484,9 +553,9 @@ def perf_url(feature_id, presentation_id):
 def fetch_selectable_seats(feature_id, presentation_id):
     """Returns currently-buyable seats in the normalized cross-source shape.
 
-    Each dict has block (sectionId as str), row (rowLabel), seat (seatLabel),
-    plus priceLevel (the ticketGroupId) and `raw` (the original positional
-    array). Costs ~5-10s per call because the kupat API rejects out-of-page
+    Each dict has block (sectionId as str), row / seat (as printed), `_key`
+    and `_col` (grid position, see the module docstring), priceLevel (the
+    ticketGroupId) and `raw` (the original positional array). Costs ~5-10s per call because the kupat API rejects out-of-page
     requests; we run a headless browser to capture the seats-status XHR.
     """
     captured = _browse_capture(
@@ -498,13 +567,28 @@ def fetch_selectable_seats(feature_id, presentation_id):
     # returned any per-seat rows, this is a seated event — return them.
     seats = captured.get("seats") or []
     out = []
+    seats = [s for s in seats if isinstance(s, list) and len(s) >= 4]
+    printed = _labels_for(feature_id, presentation_id, presentation, seatplan) if seats else None
+    if seats and printed is None:
+        # Never seen this venue's plan, so the rows can't be named and a
+        # max_row filter would drop or keep the wrong ones for good.
+        raise KupatError(
+            f"seatplan capture missed for {feature_id}/{presentation_id}, "
+            f"can't tell the printed rows — keeping previous state"
+        )
+    numbered = {k.split("|", 1)[0] for k in printed or ()}
     for s in seats:
-        if not isinstance(s, list) or len(s) < 4:
-            continue
+        block, key = str(s[0]), f"{s[0]}|{s[3]}|{s[2]}"
+        # Standing sections have no numbered seats: keep the feed's values.
+        # A numbered section's seat missing from the plan stays unnamed.
+        row, seat = (printed.get(key)
+                     or (["?", "?"] if block in numbered else [str(s[3]), str(s[2])]))
         out.append({
-            "block": str(s[0]),
-            "row": str(s[3]),
-            "seat": str(s[2]),
+            "block": block,
+            "row": row,
+            "seat": seat,
+            "_key": key,
+            "_col": s[2],
             "priceLevel": s[5] if len(s) > 5 else None,
             "raw": s,
         })
@@ -565,7 +649,7 @@ def fetch_selectable_seats(feature_id, presentation_id):
 
 
 def seat_key(seat):
-    return f"{seat.get('block','')}|{seat.get('row','')}|{seat.get('seat','')}"
+    return seat.get("_key") or f"{seat.get('block','')}|{seat.get('row','')}|{seat.get('seat','')}"
 
 
 def format_seat(seat):

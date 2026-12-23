@@ -1,4 +1,5 @@
 import datetime as _dt
+import gzip
 import json
 import sqlite3
 import uuid
@@ -1341,6 +1342,50 @@ CREATE TABLE IF NOT EXISTS snipe_pings (
     result TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_snipe_pings_event ON snipe_pings(event_id, at);
+-- Live seat maps (seatmap.py, /seatmap). One row per performance. state and
+-- baseline hold one letter per seat, in the order of the layout.
+CREATE TABLE IF NOT EXISTS seatmaps (
+    id TEXT PRIMARY KEY,             -- 'tm:MMM39/001' | 'kupat:441/56503'
+    source TEXT NOT NULL,
+    event_code TEXT NOT NULL,
+    perf_code TEXT NOT NULL,
+    name TEXT,
+    venue TEXT,
+    starts_at TEXT,
+    paused INTEGER NOT NULL DEFAULT 0,
+    added_at TEXT NOT NULL,
+    baseline_at TEXT,                -- first good read
+    baseline TEXT,                   -- the state then; replay starts here
+    state TEXT,
+    counts_json TEXT,
+    tags_json TEXT,                  -- per-seat detail for the tooltip
+    pend_json TEXT,                  -- {seat index: since} awaiting a verdict
+    meta_json TEXT,
+    layout_gz BLOB,                  -- [[block, row, seat, x, y, ...], ...]
+    sale_opened_at TEXT,             -- when we saw the sale open, if we did
+    last_ok_at TEXT,
+    last_error TEXT,
+    last_error_at TEXT
+);
+-- One row per cluster of adjacent seats that moved together.
+CREATE TABLE IF NOT EXISTS seatmap_changes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    map_id TEXT NOT NULL,
+    at TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    frm TEXT NOT NULL,
+    dest TEXT NOT NULL,
+    n INTEGER NOT NULL,
+    seats_json TEXT NOT NULL         -- layout indices
+);
+CREATE INDEX IF NOT EXISTS idx_seatmap_changes ON seatmap_changes(map_id, id);
+CREATE INDEX IF NOT EXISTS idx_seatmap_changes_at ON seatmap_changes(map_id, at);
+CREATE TABLE IF NOT EXISTS seatmap_counts (
+    map_id TEXT NOT NULL,
+    at TEXT NOT NULL,
+    counts_json TEXT NOT NULL,
+    PRIMARY KEY (map_id, at)
+);
 """
 
 
@@ -3825,7 +3870,8 @@ def tm_replace_seat_state(watcher_id, seats):
             block = str(s.get("block") or s.get("b") or "")
             row = str(s.get("row") or s.get("r") or "")
             num = str(s.get("seat") if s.get("seat") is not None else (s.get("l") if s.get("l") is not None else ""))
-            key = f"{block}|{row}|{num}"
+            # kupat identifies a seat by grid position, not its printed label.
+            key = s.get("_key") or f"{block}|{row}|{num}"
             if s.get("_perf"):
                 key = f"{s['_perf']}|{key}"
             # Unconfirmed sold-out-perf seats: mirror ticketmaster.event_seat_key's
@@ -5668,3 +5714,138 @@ def email_purchase_set_price(pid, price_each, total, ticket_type=None):
             "UPDATE email_purchases SET price_each = ?, total = ?, currency = 'USD', "
             "ticket_type = COALESCE(ticket_type, ?) WHERE id = ?",
             (price_each, total, ticket_type, pid))
+
+
+# --- live seat maps (seatmap.py -> /seatmap) --------------------------------
+
+def _seatmap_row(r, full=False):
+    d = dict(r)
+    d["counts"] = json.loads(d.pop("counts_json", None) or "{}")
+    d["meta"] = json.loads(d.pop("meta_json", None) or "{}")
+    if full:
+        d["tags"] = json.loads(d.pop("tags_json") or "[]")
+        d["pend"] = json.loads(d.pop("pend_json") or "{}")
+        blob = d.pop("layout_gz")
+        d["layout"] = json.loads(gzip.decompress(blob)) if blob else []
+    return d
+
+
+def seatmap_add(mid, d, now_iso):
+    """Track a performance; adding one again un-pauses it, history kept."""
+    with connect() as conn:
+        conn.execute(
+            """INSERT INTO seatmaps (id, source, event_code, perf_code, name, venue,
+                   starts_at, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(id) DO UPDATE SET paused = 0, starts_at = excluded.starts_at""",
+            (mid, d["source"], d["event_code"], d["perf_code"], d.get("name"),
+             d.get("venue"), d.get("starts_at"), now_iso))
+
+
+def seatmap_list():
+    with connect() as conn:
+        rows = conn.execute(
+            """SELECT id, source, event_code, perf_code, name, venue, starts_at, paused,
+                      added_at, baseline_at, last_ok_at, last_error, last_error_at,
+                      counts_json, meta_json
+               FROM seatmaps ORDER BY starts_at IS NULL, starts_at, id""").fetchall()
+    return [_seatmap_row(r) for r in rows]
+
+
+def seatmap_get(mid):
+    with connect() as conn:
+        r = conn.execute("SELECT * FROM seatmaps WHERE id = ?", (mid,)).fetchone()
+    return _seatmap_row(r, full=True) if r else None
+
+
+def seatmap_error(mid, error, now_iso):
+    with connect() as conn:
+        conn.execute("UPDATE seatmaps SET last_error = ?, last_error_at = ? WHERE id = ?",
+                     (error, now_iso, mid))
+
+
+def seatmap_store(row, layout, state, changes, pend, tags, meta, counts, now_iso,
+                  opened=False, counts_min_seconds=60):
+    """Save one good read. `row` is the seatmap_get() it was computed from."""
+    mid = row["id"]
+    first = not row["baseline_at"]
+    was_open = row["meta"].get("opened")
+    meta = {**meta, "opened": bool(opened)}
+    sets = {"state": state, "counts_json": json.dumps(counts), "meta_json": json.dumps(meta, ensure_ascii=False),
+            "pend_json": json.dumps(pend), "last_ok_at": now_iso, "last_error": None}
+    if first:
+        sets.update(baseline=state, baseline_at=now_iso)
+    elif len(state) > len(row["baseline"] or ""):
+        # Seats added to the venue later: the replay needs a start for them.
+        base = row["baseline"] or ""
+        fill = "U" if "U" in base else "H"
+        sets["baseline"] = base + fill * (len(state) - len(base))
+    if opened and was_open is False:
+        sets["sale_opened_at"] = now_iso
+    if len(layout) != len(row["layout"]):
+        sets["layout_gz"] = gzip.compress(json.dumps(layout, ensure_ascii=False).encode())
+    if tags != row["tags"]:
+        sets["tags_json"] = json.dumps(tags)
+    with connect() as conn:
+        cur = conn.execute(f"UPDATE seatmaps SET {', '.join(k + ' = ?' for k in sets)} WHERE id = ?",
+                           (*sets.values(), mid))
+        if not cur.rowcount:
+            return  # removed while it was being read
+        conn.executemany(
+            """INSERT INTO seatmap_changes (map_id, at, kind, frm, dest, n, seats_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            [(mid, now_iso, c["kind"], c["frm"], c["to"], len(c["seats"]), json.dumps(c["seats"]))
+             for c in changes])
+        last = conn.execute("SELECT at, counts_json FROM seatmap_counts WHERE map_id = ? "
+                            "ORDER BY at DESC LIMIT 1", (mid,)).fetchone()
+        if not last or (json.loads(last["counts_json"]) != counts and
+                        (_dt.datetime.fromisoformat(now_iso) - _dt.datetime.fromisoformat(last["at"])
+                         ).total_seconds() >= counts_min_seconds):
+            conn.execute("INSERT OR REPLACE INTO seatmap_counts (map_id, at, counts_json) VALUES (?, ?, ?)",
+                         (mid, now_iso, json.dumps(counts)))
+
+
+def seatmap_changes(mid, since=0):
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT id, at, kind, frm, dest, seats_json FROM seatmap_changes "
+            "WHERE map_id = ? AND id > ? ORDER BY id", (mid, since)).fetchall()
+    return [[r["id"], r["at"], r["kind"], r["frm"], r["dest"], json.loads(r["seats_json"])] for r in rows]
+
+
+def seatmap_counts(mid):
+    with connect() as conn:
+        rows = conn.execute("SELECT at, counts_json FROM seatmap_counts WHERE map_id = ? ORDER BY at",
+                            (mid,)).fetchall()
+    return [{"at": r["at"], **json.loads(r["counts_json"])} for r in rows]
+
+
+def seatmap_recent(mid, since_iso):
+    """(seats that left sale, seats released) since a time."""
+    with connect() as conn:
+        r = conn.execute(
+            """SELECT COALESCE(SUM(CASE WHEN frm = 'A' THEN n END), 0) AS gone,
+                      COALESCE(SUM(CASE WHEN kind = 'released' THEN n END), 0) AS rel
+               FROM seatmap_changes WHERE map_id = ? AND at >= ?""", (mid, since_iso)).fetchone()
+    return r["gone"], r["rel"]
+
+
+def seatmap_net_sold(mid, since_iso):
+    """Seats that became sold minus sold seats that came back."""
+    with connect() as conn:
+        r = conn.execute(
+            """SELECT COALESCE(SUM(CASE WHEN dest = 'S' THEN n WHEN frm = 'S' THEN -n END), 0) AS n
+               FROM seatmap_changes WHERE map_id = ? AND at >= ?""", (mid, since_iso)).fetchone()
+    return r["n"]
+
+
+def seatmap_set_paused(mid, paused):
+    with connect() as conn:
+        return conn.execute("UPDATE seatmaps SET paused = ? WHERE id = ?",
+                            (1 if paused else 0, mid)).rowcount
+
+
+def seatmap_remove(mid):
+    with connect() as conn:
+        conn.execute("DELETE FROM seatmap_changes WHERE map_id = ?", (mid,))
+        conn.execute("DELETE FROM seatmap_counts WHERE map_id = ?", (mid,))
+        return conn.execute("DELETE FROM seatmaps WHERE id = ?", (mid,)).rowcount

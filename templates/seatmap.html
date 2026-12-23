@@ -1,0 +1,476 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+{% include "_pwa.html" %}
+<title>Seat maps · Kartis</title>
+<style>
+  :root {
+    --bg: #f7f8fa; --bg-2: #fff; --bg-3: #eef1f5; --line: #e3e7ec; --line-2: #d3dae1;
+    --text: #24292f; --muted: #667079; --accent: #0969da; --red: #d1242f;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 13px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+  header, main { padding: 14px 20px 0; }
+  main { padding-bottom: 50px; }
+  h1 { margin: 0 0 10px; font-size: 18px; }
+  h2 { margin: 0; font-size: 17px; }
+  h3 { margin: 0 0 8px; font-size: 13px; }
+  button, input, select { font: inherit; color: inherit; }
+  button { border: 1px solid var(--line-2); background: var(--bg-2); border-radius: 6px; padding: 5px 10px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger:hover { border-color: var(--red); color: var(--red); }
+  button:focus-visible, input:focus-visible, a:focus-visible, canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  [hidden] { display: none !important; }
+  .muted { color: var(--muted); }
+  .panel { background: var(--bg-2); border: 1px solid var(--line); border-radius: 8px; }
+  .track { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 12px; }
+  .track input[type=text] { flex: 1 1 320px; min-width: 0; padding: 7px 10px; border: 1px solid var(--line-2); border-radius: 6px; }
+  .msg { flex-basis: 100%; font-size: 12px; } .msg.err { color: var(--red); }
+  .dates { flex-basis: 100%; display: grid; gap: 4px; max-height: 260px; overflow: auto; }
+  .dates label { display: flex; gap: 8px; align-items: center; padding: 3px 0; }
+  .maps { display: flex; gap: 8px; overflow-x: auto; padding: 12px 0; }
+  .maps button { flex: 0 0 auto; text-align: left; min-width: 190px; max-width: 270px; padding: 8px 12px; border-radius: 8px; }
+  .maps button[aria-pressed=true] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .maps b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .maps span { display: block; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .maps .bad { color: var(--red); }
+  .head { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; margin: 4px 0 10px; }
+  .head .sp { flex: 1; }
+  .tiles { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+  .tile { padding: 7px 14px; min-width: 112px; }
+  .tile .l { font-size: 12px; color: var(--muted); }
+  .tile .v { font-size: 20px; font-weight: 600; }
+  .tile .s { font-size: 12px; color: var(--muted); }
+  .grid { display: grid; grid-template-columns: minmax(0, 1fr) 350px; gap: 12px; align-items: start; }
+  .bar { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  .seg { display: inline-flex; } .seg button { border-radius: 0; margin-left: -1px; }
+  .seg button:first-child { border-radius: 6px 0 0 6px; margin: 0; } .seg button:last-child { border-radius: 0 6px 6px 0; }
+  .seg button[aria-pressed=true], .chip[aria-pressed=true] { background: var(--text); border-color: var(--text); color: #fff; }
+  .chip { border-radius: 12px; padding: 2px 10px; font-size: 12px; }
+  .key { display: inline-flex; align-items: center; gap: 6px; border-radius: 12px; padding: 2px 10px; font-size: 12px; }
+  .key[aria-pressed=false] { opacity: .45; text-decoration: line-through; }
+  .key canvas { width: 12px; height: 12px; }
+  .stage { position: relative; height: min(66vh, 720px); min-height: 380px; }
+  .stage > canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+  .zoom { position: absolute; right: 10px; top: 10px; display: grid; gap: 4px; }
+  .zoom button { width: 32px; height: 32px; padding: 0; font-size: 16px; }
+  .overlay { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 20px; color: var(--muted); pointer-events: none; }
+  .time { display: flex; gap: 10px; align-items: center; padding: 8px 10px; border-top: 1px solid var(--line); }
+  .time input { flex: 1; min-width: 80px; accent-color: var(--accent); }
+  .time output { min-width: 118px; text-align: right; font-variant-numeric: tabular-nums; }
+  #tip { position: fixed; z-index: 60; pointer-events: none; background: #24292f; color: #fff; font-size: 12px; padding: 7px 9px; border-radius: 6px; max-width: 280px; }
+  .tabs { display: flex; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  .side .body { max-height: min(74vh, 800px); overflow: auto; padding: 10px; }
+  .filters { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }
+  .act { display: block; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; padding: 7px 4px; background: none; }
+  .act:hover, .act[aria-pressed=true] { background: #eef5fd; }
+  .act .t { float: right; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .act .d { display: block; font-size: 12px; color: var(--muted); }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th { text-align: right; color: var(--muted); font-weight: 600; padding: 4px; border-bottom: 1px solid var(--line-2); position: sticky; top: -10px; background: var(--bg-2); }
+  td { text-align: right; padding: 5px 4px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+  th:first-child, td:first-child { text-align: start; }
+  td button { border: 0; padding: 0; background: none; color: var(--accent); text-align: start; }
+  .charts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+  .charts .panel { padding: 10px 12px; } .charts svg { width: 100%; height: 96px; display: block; }
+  .notes { margin-top: 12px; padding: 10px 14px; } .notes summary { cursor: pointer; font-weight: 600; }
+  .notes li { margin: 4px 0; max-width: 90ch; }
+  .err { color: var(--red); }
+  .empty { padding: 34px 20px; text-align: center; margin-top: 12px; }
+  @media (max-width: 1000px) { .grid { grid-template-columns: minmax(0, 1fr); } .side .body { max-height: 420px; } }
+  @media (max-width: 720px) { header, main { padding-left: 10px; padding-right: 10px; } .charts { grid-template-columns: minmax(0, 1fr); }
+    .tile { flex: 1 1 100px; min-width: 0; padding: 6px 10px; } .tile .v { font-size: 17px; } .stage { height: 56vh; min-height: 320px; } }
+</style>
+</head>
+<body>
+{% include "_sidebar.html" %}
+<header>
+  <h1>Seat maps</h1>
+  <form class="panel track" id="addForm">
+    <input type="text" id="url" aria-label="Event link" placeholder="Paste a ticketmaster.co.il or kupat.co.il event link" autocomplete="off">
+    <button class="primary" id="addBtn">Track seats</button>
+    <div class="dates" id="dates" hidden></div>
+    <div class="msg" id="msg" role="status" hidden></div>
+  </form>
+  <nav class="maps" id="maps" aria-label="Tracked maps"></nav>
+</header>
+<main>
+  <div class="panel empty" id="empty" hidden>
+    <b>No seat maps yet.</b><br><span class="muted">Paste a link above. History starts at the first read, so add a show before its sale opens if you can.</span>
+  </div>
+  <section id="view" hidden>
+    <div class="head">
+      <h2 id="title" dir="auto"></h2><span class="muted" id="sub"></span><span class="sp"></span>
+      <span id="fresh" class="muted"></span>
+      <a id="open" target="_blank" rel="noopener">Open event page</a>
+      <button id="pause"></button><button id="remove" class="danger">Remove</button>
+    </div>
+    <div class="tiles" id="tiles"></div>
+    <div class="grid">
+      <div class="panel">
+        <div class="bar">
+          <span class="seg" role="group" aria-label="Color seats by">
+            <button data-mode="status">Status</button><button data-mode="released">Released or not</button>
+          </span>
+          <span id="keys" style="display:contents"></span>
+        </div>
+        <div class="stage" id="stage">
+          <canvas id="cv" tabindex="0" aria-label="Seat map. Drag to move, scroll or use plus and minus to zoom."></canvas>
+          <div class="zoom"><button data-z="1.5" aria-label="Zoom in">+</button><button data-z="0.667" aria-label="Zoom out">−</button><button data-z="0" aria-label="Fit whole venue">⤢</button></div>
+          <div class="overlay" id="overlay" hidden></div>
+        </div>
+        <div class="time">
+          <button id="play" aria-label="Play history">▶</button>
+          <input type="range" id="slider" min="0" max="1000" value="1000" aria-label="Point in time">
+          <output id="when">Live</output><button id="live" hidden>Back to live</button>
+        </div>
+      </div>
+      <div class="panel side">
+        <div class="tabs"><button class="chip" data-tab="act">Activity</button><button class="chip" data-tab="sec">Sections</button><button class="chip" data-tab="sta" id="staTab">Standing and boxes</button></div>
+        <div class="body" id="side"></div>
+      </div>
+    </div>
+    <div class="charts" id="charts"></div>
+    <details class="panel notes"><summary>How seats are classified</summary><ul id="notes"></ul></details>
+  </section>
+</main>
+<div id="tip" hidden></div>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const num = n => Number(n || 0).toLocaleString("en-US");
+const pct = (a, b) => { if (!b) return "–"; const p = a / b * 100; return (a === b || a === 0 || (p >= 10 && p < 99) ? Math.round(p) : (Math.floor(p * 10) / 10).toFixed(1)) + "%"; };
+const ST = {
+  A: {name: "On sale", color: "#0ca35f"}, C: {name: "In a cart", color: "#e69500"}, S: {name: "Sold", color: "#1f4fa8"},
+  P: {name: "Pulled back", color: "#d63aa8"}, H: {name: "Not released", color: "#c4ccd5"}, U: {name: "Unknown", color: "#dce1e7"},
+};
+const REL = {R: {name: "Released", color: "#2a78d6"}, N: {name: "Not released", color: "#eb6834"}, U: {name: "Unknown", color: "#e1e5ea"}};
+const relOf = s => s === "U" ? "U" : (s === "H" || s === "P") ? "N" : "R";
+const KIND = {
+  released: ["Released", "A"], sold: ["Sold", "S"], bulk: ["Bulk move to sold", "S"], offline: ["Sold without going on sale", "S"],
+  pulled: ["Pulled back", "P"], returned: ["Returned to sale", "A"], refund_held: ["Returned, held back", "H"],
+  cart: ["Put in a cart", "C"], cart_back: ["Cart abandoned", "A"],
+};
+const FILTERS = [["released", "Released", ["released", "returned"]], ["sold", "Sold", ["sold"]],
+  ["co", "Moved by organiser", ["pulled", "bulk", "offline", "refund_held"]], ["cart", "Carts", ["cart", "cart_back"]]];
+const TAGS = {
+  booked: "Booked", issued: "Ticket issued", issued_to_season: "Season ticket", cart: "Someone has it in a cart",
+  boxoffice: "Held by the box office", closed: "The date itself isn't on sale", allocation: "Held in a non-public allocation",
+  noprice: "Section isn't open for sale",
+};
+let maps = [], D = null, cur = null, mode = store("mode") || "status", tab = "act", hidden = new Set(), every = {};
+let filt = new Set(["released", "sold", "co"]), shown = "", at = null, picked = null, playing = null, loadSeq = 0;
+let V = {k: 1, x: 0, y: 0}, B = null, size = 5, grid = null, bySec = {}, timer = null, raf = 0;
+
+function store(k, v) { try { if (v === undefined) return localStorage.getItem("seatmap." + k); localStorage.setItem("seatmap." + k, v); } catch (e) { return null; } }
+async function api(u, body) {
+  const r = await fetch(u, body ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)} : {});
+  const j = await r.json().catch(() => ({error: "The server didn't answer properly (" + r.status + ")"}));
+  if (!r.ok) throw new Error(j.error || "HTTP " + r.status);
+  return j;
+}
+const IL = o => new Intl.DateTimeFormat("en-GB", {timeZone: "Asia/Jerusalem", ...o});
+const fDate = IL({weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit"});
+const fShort = IL({day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"});
+const fTime = IL({hour: "2-digit", minute: "2-digit", second: "2-digit"}), fDay = IL({day: "numeric", month: "short"});
+const when = s => { const d = new Date(s); return fDay.format(d) === fDay.format(new Date()) ? fTime.format(d) : fShort.format(d); };
+function ago(s) { const m = (Date.now() - new Date(s)) / 1000; return m < 90 ? Math.max(0, Math.round(m)) + "s ago" : m < 5400 ? Math.round(m / 60) + " min ago" : Math.round(m / 3600) + "h ago"; }
+
+/* ---------- list + tracking ---------- */
+async function loadList() {
+  const j = await api("/api/seatmap");
+  maps = j.maps; every = j.every;
+  $("empty").hidden = maps.length > 0;
+  $("maps").innerHTML = maps.map(m => `<button data-id="${esc(m.id)}" aria-pressed="${m.id === cur}"><b dir="auto">${esc(m.name)}</b>
+    <span>${m.starts_at ? fShort.format(new Date(m.starts_at)) : ""} · ${m.source === "tm" ? "Ticketmaster" : "Kupat"}</span>
+    <span class="${m.last_error ? "bad" : ""}">${m.last_error ? "Last read failed" : m.paused ? "Paused" : m.ended ? "Show over" : !m.baseline_at ? "Loading the map…" : `${num(m.counts.A)} on sale · ${m.unknown ? num(m.counts.S) + " sold since added" : pct(m.released, m.seats) + " released"}`}</span></button>`).join("");
+  if (!j.enabled) say("Seat tracking is switched off on this machine, so nothing here is being read.", true);
+  return j;
+}
+function say(t, bad) { $("msg").hidden = !t; $("msg").textContent = t || ""; $("msg").className = "msg" + (bad ? " err" : ""); }
+$("addForm").onsubmit = async e => {
+  e.preventDefault();
+  const boxes = [...$("dates").querySelectorAll("input:checked")].map(i => i.value), choosing = !$("dates").hidden;
+  $("addBtn").disabled = true; say("Looking up the event…");
+  try {
+    const j = await api("/api/seatmap/add", {url: $("url").value, ...(choosing ? {perfs: boxes} : {})});
+    if (j.dates) {
+      $("dates").innerHTML = j.dates.map(d => `<label><input type="checkbox" value="${esc(d.event_code + "/" + d.perf_code)}"> ${d.starts_at ? fDate.format(new Date(d.starts_at)) : esc(d.perf_code)} <span class="muted" dir="auto">${esc(d.venue)}</span></label>`).join("");
+      $("dates").hidden = false; $("addBtn").textContent = "Track these dates"; say("Several dates. Pick the ones to track.");
+    } else {
+      $("url").value = ""; resetDates(); say("Added. The first read takes up to a minute.");
+      await loadList(); open(j.added[0]);
+    }
+  } catch (err) { say(err.message, true); }
+  $("addBtn").disabled = false;
+};
+function resetDates() { $("dates").hidden = true; $("dates").innerHTML = ""; $("addBtn").textContent = "Track seats"; }
+$("url").oninput = () => { resetDates(); say(""); };
+$("maps").onclick = e => { const b = e.target.closest("button"); if (b) open(b.dataset.id); };
+$("pause").onclick = async () => { try { await api("/api/seatmap/action", {id: cur, action: D.paused ? "resume" : "pause"}); D.paused = !D.paused; head(); loadList(); } catch (e) { say(e.message, true); } };
+$("remove").onclick = async () => {
+  if (!confirm("Stop tracking this show and delete its seat history?")) return;
+  try { await api("/api/seatmap/action", {id: cur, action: "remove"}); cur = null; D = null; $("view").hidden = true; history.replaceState(0, "", "/seatmap"); await loadList(); if (maps[0]) open(maps[0].id); } catch (e) { say(e.message, true); }
+};
+
+/* ---------- one map ---------- */
+async function open(id) {
+  const seq = ++loadSeq; clearTimeout(timer); stop();
+  cur = id; at = null; picked = null; history.replaceState(0, "", "/seatmap?id=" + encodeURIComponent(id));
+  [...$("maps").children].forEach(b => b.setAttribute("aria-pressed", b.dataset.id === id));
+  try {
+    const j = await api("/api/seatmap/map?id=" + encodeURIComponent(id));
+    if (seq !== loadSeq) return;
+    D = j; shown = D.state; geometry(); $("view").hidden = false; resize(); fit(); render();
+  } catch (e) { if (seq === loadSeq) say(e.message, true); }
+  if (seq === loadSeq) schedule();
+}
+function schedule() { clearTimeout(timer); timer = setTimeout(refresh, D && D.source === "kupat" ? 20000 : 8000); }
+async function refresh() {
+  const seq = loadSeq, id = cur;
+  if (document.hidden || !D) return schedule();
+  try {
+    const last = D.changes.length ? D.changes[D.changes.length - 1][0] : 0;
+    const j = await api(`/api/seatmap/map?id=${encodeURIComponent(id)}&since=${last}`);
+    if (seq !== loadSeq) return;
+    if (j.seats_n !== D.layout.length || (!D.baseline_at && j.baseline_at)) return open(id);
+    const add = j.changes; delete j.changes; Object.assign(D, j); D.changes.push(...add);
+    if (at === null) shown = D.state;
+    head(); tiles(); if (add.length) { keys(); side(); charts(); draw(); }
+    loadList();
+  } catch (e) { $("fresh").textContent = "Can't reach the server"; $("fresh").className = "err"; }
+  if (seq === loadSeq) schedule();
+}
+function render() { head(); tiles(); keys(); side(); charts(); notes(); slider(); draw(); }
+function head() {
+  $("title").textContent = D.name; $("sub").textContent = [D.venue, D.starts_at && fDate.format(new Date(D.starts_at))].filter(Boolean).join(" · ");
+  $("open").href = D.url; $("pause").textContent = D.paused ? "Resume" : "Pause";
+  const f = $("fresh"), stale = D.last_ok_at && !D.paused && !D.ended && Date.now() - new Date(D.last_ok_at) > 6e4 * (D.source === "tm" ? 2 : 5);
+  f.className = D.last_error || stale ? "err" : "muted"; f.title = D.last_error || "";
+  f.textContent = D.last_error ? "Last read failed: " + D.last_error.slice(0, 90) : D.paused ? "Paused" : D.ended ? "Show over, history kept" : D.last_ok_at ? "Read " + ago(D.last_ok_at) : "";
+  $("overlay").hidden = !!D.layout.length;
+  $("overlay").textContent = D.baseline_at ? "This date has no numbered seats, only standing areas or boxes. See the tab on the right." : D.last_error ? "Couldn't read this map yet. It will keep trying." : "Reading every seat for the first time…";
+}
+function tally(s) { const c = {A: 0, C: 0, S: 0, H: 0, P: 0, U: 0}; for (const x of s) c[x]++; return c; }
+function tiles() {
+  const c = tally(shown), n = shown.length, rel = c.A + c.C + c.S, un = c.H + c.P;
+  const t = (l, v, s) => `<div class="panel tile"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${s}</div></div>`;
+  let h = t("Seats in venue", num(n), "numbered seats");
+  if (c.U) h += t("Released since added", num(D.baseline ? rel : 0), "on sale, in carts or sold") + t("Unknown", num(c.U), "sold or never released");
+  else h += t("Released", num(rel), pct(rel, n) + " of the venue") + t("Not released", num(un), pct(un, n) + " of the venue");
+  h += t("On sale now", num(c.A), c.C + " in carts") + t(c.U ? "Sold since added" : "Sold", num(c.S), c.U ? "inferred" : pct(c.S, rel) + " of released");
+  if (c.P) h += t("Pulled back", num(c.P), "were on sale");
+  h += t("Sold, last hour", num(D.sold["1h"]), num(D.sold["24h"]) + " in 24h · " + num(D.sold["7d"]) + " in 7d");
+  $("tiles").innerHTML = h;
+}
+
+/* ---------- drawing ---------- */
+const cv = $("cv"), cx = cv.getContext("2d");
+function geometry() {
+  const L = D.layout; B = null; bySec = {}; grid = new Map();
+  L.forEach((s, i) => {
+    (bySec[s[0]] ||= {i: [], x0: 1e9, y0: 1e9, x1: -1e9, y1: -1e9}).i.push(i);
+    if (s[3] === null) return;
+    B ||= {x0: 1e9, y0: 1e9, x1: -1e9, y1: -1e9};
+    for (const b of [B, bySec[s[0]]]) { b.x0 = Math.min(b.x0, s[3]); b.x1 = Math.max(b.x1, s[3]); b.y0 = Math.min(b.y0, s[4]); b.y1 = Math.max(b.y1, s[4]); }
+  });
+  B ||= {x0: 0, y0: 0, x1: 100, y1: 100};
+  /* seat size = the usual gap to the nearest seat in the same section */
+  const gaps = [];
+  for (const b of Object.values(bySec)) {
+    const p = b.i.filter(i => L[i][3] !== null), st = Math.max(1, Math.floor(p.length / 12));
+    for (let a = 0; a < p.length; a += st) { let m = 1e9; for (const j of p) if (j !== p[a]) m = Math.min(m, Math.hypot(L[j][3] - L[p[a]][3], L[j][4] - L[p[a]][4])); if (m < 1e9 && m > 0) gaps.push(m); }
+  }
+  gaps.sort((a, b) => a - b); size = (gaps[gaps.length >> 1] || 5) * .84;
+  L.forEach((s, i) => { if (s[3] === null) return; const k = Math.floor(s[3] / size / 2) + "," + Math.floor(s[4] / size / 2); (grid.get(k) || grid.set(k, []).get(k)).push(i); });
+}
+function resize() { const r = $("stage").getBoundingClientRect(), d = devicePixelRatio || 1; cv.width = r.width * d; cv.height = r.height * d; }
+function fit(b = B, pad = 24) {
+  const w = cv.clientWidth, h = cv.clientHeight, bw = b.x1 - b.x0 + size * 2, bh = b.y1 - b.y0 + size * 2;
+  V.k = Math.min((w - pad * 2) / bw, (h - pad * 2) / bh, 40 / size); V.x = w / 2 - (b.x0 + b.x1) / 2 * V.k; V.y = h / 2 - (b.y0 + b.y1) / 2 * V.k; draw();
+}
+const draw = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; paint(); }); };
+const stateName = s => mode === "status" ? ST[s] : REL[relOf(s)];
+function shape(c, s, x, y, r) { /* carts have a hole, pulled seats a cross: not told apart by color alone */
+  c.fillStyle = stateName(s).color; c.beginPath(); c.arc(x, y, r, 0, 7); c.fill();
+  if (r < 3 || mode !== "status") return;
+  if (s === "C") { c.fillStyle = "#fff"; c.beginPath(); c.arc(x, y, r * .42, 0, 7); c.fill(); }
+  if (s === "P") { const q = r * .5; c.strokeStyle = "#fff"; c.lineWidth = Math.max(1, r * .25); c.beginPath(); c.moveTo(x - q, y - q); c.lineTo(x + q, y + q); c.moveTo(x + q, y - q); c.lineTo(x - q, y + q); c.stroke(); }
+}
+function paint() {
+  if (!D) return;
+  const d = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight, L = D.layout, r = Math.max(size * V.k / 2, .7);
+  cx.setTransform(d, 0, 0, d, 0, 0); cx.clearRect(0, 0, w, h);
+  const hot = picked && new Set(picked), order = mode === "status" ? "UHSCPA" : "UHPSCA";
+  for (const st of order) {
+    const k = mode === "status" ? st : relOf(st); if (hidden.has(k)) continue;
+    cx.globalAlpha = hot ? .22 : 1;
+    const small = r < 3; cx.fillStyle = stateName(st).color;
+    for (let i = 0; i < L.length; i++) {
+      if (shown[i] !== st || L[i][3] === null || (hot && hot.has(i))) continue;
+      const x = L[i][3] * V.k + V.x, y = L[i][4] * V.k + V.y;
+      if (x < -r || y < -r || x > w + r || y > h + r) continue;
+      if (small) cx.fillRect(x - r, y - r, r * 2, r * 2); else shape(cx, st, x, y, r);
+    }
+  }
+  cx.globalAlpha = 1;
+  if (hot) for (const i of picked) { const s = L[i]; if (!s || s[3] === null) continue; const x = s[3] * V.k + V.x, y = s[4] * V.k + V.y, q = Math.max(r, 2.5); shape(cx, shown[i], x, y, q); cx.strokeStyle = "#24292f"; cx.lineWidth = 1.5; cx.beginPath(); cx.arc(x, y, q + 1.5, 0, 7); cx.stroke(); }
+  if (size * V.k > 24) { cx.fillStyle = "#fff"; cx.font = Math.min(12, size * V.k * .36) + "px system-ui"; cx.textAlign = "center"; cx.textBaseline = "middle";
+    L.forEach((s, i) => { if (s[3] === null || !"ASC".includes(shown[i]) || mode === "status" && shown[i] === "C") return; const x = s[3] * V.k + V.x, y = s[4] * V.k + V.y; if (x > 0 && y > 0 && x < w && y < h) cx.fillText(s[2], x, y); }); }
+  cx.font = "600 12px system-ui"; cx.textAlign = "center"; cx.textBaseline = "middle"; cx.lineWidth = 4; cx.lineJoin = "round";
+  if (size * V.k < 16) for (const [c, b] of Object.entries(bySec)) {
+    if (b.x1 < b.x0 || Math.max(b.x1 - b.x0, b.y1 - b.y0) * V.k < 52) continue;
+    const t = secName(c), x = (b.x0 + b.x1) / 2 * V.k + V.x, y = (b.y0 + b.y1) / 2 * V.k + V.y;
+    cx.strokeStyle = "rgba(255,255,255,.9)"; cx.strokeText(t, x, y); cx.fillStyle = "#24292f"; cx.fillText(t, x, y);
+  }
+}
+const secName = c => (D.blocks[c] || {}).name || c;
+function hit(e) {
+  const r = cv.getBoundingClientRect(), x = (e.clientX - r.left - V.x) / V.k, y = (e.clientY - r.top - V.y) / V.k, g = size * 2;
+  const reach = Math.max(size * .6, 6 / V.k); let best = null, bd = reach;
+  const n = Math.min(3, Math.ceil(reach / g)), gx = Math.floor(x / g), gy = Math.floor(y / g);
+  for (let a = -n; a <= n; a++) for (let b = -n; b <= n; b++) for (const i of grid.get((gx + a) + "," + (gy + b)) || []) { const q = Math.hypot(D.layout[i][3] - x, D.layout[i][4] - y); if (q < bd) { bd = q; best = i; } }
+  return best;
+}
+function zoom(f, x = cv.clientWidth / 2, y = cv.clientHeight / 2) { const k = Math.min(Math.max(V.k * f, .02), 60 / size); V.x = x - (x - V.x) * k / V.k; V.y = y - (y - V.y) * k / V.k; V.k = k; draw(); }
+const pts = new Map(); let pinch = 0, moved = 0;
+cv.addEventListener("wheel", e => { e.preventDefault(); const r = cv.getBoundingClientRect(); zoom(Math.exp(-e.deltaY * .0016), e.clientX - r.left, e.clientY - r.top); }, {passive: false});
+cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); moved = 0; pinch = 0; };
+cv.onpointerup = cv.onpointercancel = e => { pts.delete(e.pointerId); pinch = 0; if (e.type === "pointerup" && moved < 5) { const i = hit(e); if (i === null) { picked = null; side(); draw(); } else tip(e, i); } };
+cv.onpointermove = e => {
+  if (!D) return; const p = pts.get(e.pointerId);
+  if (!p) return tip(e, hit(e));
+  const dx = e.clientX - p[0], dy = e.clientY - p[1]; moved += Math.abs(dx) + Math.abs(dy); pts.set(e.pointerId, [e.clientX, e.clientY]); $("tip").hidden = true;
+  if (pts.size === 2) { const [a, b] = [...pts.values()], q = Math.hypot(a[0] - b[0], a[1] - b[1]), r = cv.getBoundingClientRect(); if (pinch) zoom(q / pinch, (a[0] + b[0]) / 2 - r.left, (a[1] + b[1]) / 2 - r.top); pinch = q; }
+  else { V.x += dx; V.y += dy; draw(); }
+};
+cv.onpointerleave = () => { $("tip").hidden = true; };
+cv.onkeydown = e => { const k = {"+": [1.4], "=": [1.4], "-": [.7]}[e.key], m = {ArrowLeft: [50, 0], ArrowRight: [-50, 0], ArrowUp: [0, 50], ArrowDown: [0, -50]}[e.key]; if (k) zoom(k[0]); else if (m) { V.x += m[0]; V.y += m[1]; draw(); } else if (e.key === "0") fit(); else return; e.preventDefault(); };
+document.querySelector(".zoom").onclick = e => { const z = e.target.dataset.z; if (z === undefined) return; if (+z) zoom(+z); else { picked = null; side(); fit(); } };
+new ResizeObserver(() => { if (D && !$("view").hidden) { resize(); draw(); } }).observe($("stage"));
+const seatNo = s => (D.source === "tm" ? "seat #" : "seat ") + s[2];
+function price(i) { if (D.source === "tm") return (D.blocks[D.layout[i][0]] || {}).price; return (D.prices[D.tag_names[D.tags[i]]] || {}).price; }
+function tip(e, i) {
+  const t = $("tip"); if (i === null) { t.hidden = true; return; }
+  const s = D.layout[i], st = shown[i], tag = at === null && D.source === "tm" ? TAGS[D.tag_names[D.tags[i]]] : "", pr = price(i);
+  const lim = at === null ? Infinity : at, log = D.changes.filter(c => +new Date(c[1]) <= lim && c[5].includes(i)).slice(-4).reverse();
+  t.innerHTML = `<b dir="auto">${esc(secName(s[0]))}</b> · row ${esc(s[1])} · ${esc(seatNo(s))}<br>${ST[st].name}${tag && st !== "A" ? " · " + tag : ""}${pr ? " · ₪" + num(pr) : ""}` + log.map(c => `<br><span style="opacity:.8">${when(c[1])} ${KIND[c[2]][0].toLowerCase()}</span>`).join("");
+  t.hidden = false; t.style.left = Math.max(4, Math.min(e.clientX + 14, innerWidth - t.offsetWidth - 8)) + "px"; t.style.top = (e.clientY + 18 + t.offsetHeight > innerHeight ? e.clientY - t.offsetHeight - 10 : e.clientY + 18) + "px";
+}
+
+/* ---------- legend ---------- */
+document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { mode = b.dataset.mode; store("mode", mode); hidden.clear(); keys(); draw(); });
+function keys() {
+  document.querySelectorAll("[data-mode]").forEach(b => b.setAttribute("aria-pressed", b.dataset.mode === mode));
+  const c = tally(shown), n = {}; for (const k in c) { const q = mode === "status" ? k : relOf(k); n[q] = (n[q] || 0) + c[k]; }
+  const set = mode === "status" ? ST : REL;
+  $("keys").innerHTML = Object.keys(set).filter(k => n[k]).map(k => `<button class="key" data-k="${k}" aria-pressed="${!hidden.has(k)}" title="Show or hide"><canvas width="24" height="24"></canvas>${set[k].name} ${num(n[k])}</button>`).join("");
+  $("keys").querySelectorAll("button").forEach(b => { shape(b.firstChild.getContext("2d"), mode === "status" ? b.dataset.k : {R: "S", N: "H", U: "U"}[b.dataset.k], 12, 12, 11); b.onclick = () => { const k = b.dataset.k; hidden.has(k) ? hidden.delete(k) : hidden.add(k); b.setAttribute("aria-pressed", !hidden.has(k)); draw(); }; });
+}
+
+/* ---------- history ---------- */
+const t0 = () => +new Date(D.baseline_at || Date.now()), t1 = () => +new Date(D.last_ok_at || Date.now());
+function stateAt(t) { const s = D.baseline.split(""); for (const c of D.changes) { if (+new Date(c[1]) > t) break; for (const i of c[5]) s[i] = c[4]; } return s.join(""); }
+function goto(t) { at = t; shown = t === null ? D.state : stateAt(t); slider(); tiles(); keys(); if (tab === "sec") side(); draw(); }
+function slider() {
+  const off = !D.changes.length; $("slider").disabled = $("play").disabled = off; $("live").hidden = at === null;
+  if (at === null) $("slider").value = 1000;
+  $("when").textContent = off ? "No changes yet" : at === null ? "Live" : when(new Date(at));
+}
+$("slider").oninput = e => { stop(); goto(+e.target.value >= 1000 ? null : t0() + (t1() - t0()) * e.target.value / 1000); };
+$("live").onclick = () => { stop(); goto(null); };
+function stop() { clearInterval(playing); playing = null; $("play").textContent = "▶"; $("play").setAttribute("aria-label", "Play history"); }
+$("play").onclick = () => {
+  if (playing) return stop();
+  let v = at === null ? 0 : +$("slider").value; $("play").textContent = "❚❚"; $("play").setAttribute("aria-label", "Pause history");
+  playing = setInterval(() => { v += 5; if (v >= 1000) { stop(); return goto(null); } $("slider").value = v; goto(t0() + (t1() - t0()) * v / 1000); }, 90);
+};
+
+/* ---------- side panel ---------- */
+document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { tab = b.dataset.tab; side(); });
+function range(v) { const n = v.map(Number); if (n.some(isNaN)) return [...new Set(v)].join(", "); n.sort((a, b) => a - b); const o = []; for (const x of n) { const l = o[o.length - 1]; if (l && x === l[1] + 1) l[1] = x; else if (!l || x !== l[1]) o.push([x, x]); } return o.map(p => p[0] === p[1] ? p[0] : p[0] + "–" + p[1]).join(", "); }
+function place(idx) {
+  const secs = {}; for (const i of idx) { const s = D.layout[i]; ((secs[s[0]] ||= {})[s[1]] ||= []).push(s[2]); }
+  const n = Object.keys(secs);
+  const nm = c => `<bdi>${esc(secName(c))}</bdi>`;
+  if (n.length > 1) return n.slice(0, 3).map(nm).join(", ") + (n.length > 3 ? ` and ${n.length - 3} more sections` : "");
+  const rows = secs[n[0]], r = Object.keys(rows);
+  return nm(n[0]) + (r.length === 1 ? `, row ${esc(r[0])}, ${D.source === "tm" ? "#" : "seats "}${esc(range(rows[r[0]]))}` : `, rows ${esc(range(r))}`);
+}
+function side() {
+  document.querySelectorAll("[data-tab]").forEach(b => b.setAttribute("aria-pressed", b.dataset.tab === tab));
+  $("staTab").hidden = !D.standing.length; if (tab === "sta" && !D.standing.length) tab = "act";
+  ({act: activity, sec: sections, sta: standing})[tab]();
+}
+function activity() {
+  const kinds = new Set(FILTERS.filter(f => filt.has(f[0])).flatMap(f => f[2])), sums = {}, rows = [];
+  for (const c of D.changes) sums[c[2]] = (sums[c[2]] || 0) + c[5].length;
+  for (let i = D.changes.length - 1; i >= 0 && rows.length < 250; i--) { const c = D.changes[i]; if (!kinds.has(c[2])) continue;
+    const l = rows[rows.length - 1]; /* one release or pull can be dozens of clusters: one line */
+    if (l && l.at === c[1] && l.kind === c[2] && ["released", "pulled", "bulk", "offline", "refund_held"].includes(c[2])) l.idx = l.idx.concat(c[5]); else rows.push({at: c[1], kind: c[2], idx: c[5]}); }
+  $("side").innerHTML = `<div class="filters">${FILTERS.map(f => `<button class="chip" data-f="${f[0]}" aria-pressed="${filt.has(f[0])}">${f[1]} ${num(f[2].reduce((a, k) => a + (sums[k] || 0), 0))}</button>`).join("")}</div>` +
+    (rows.length ? rows.map((r, n) => `<button class="act" data-n="${n}" aria-pressed="${picked === r.idx}"><span class="t">${when(r.at)}</span><span class="dot" style="background:${ST[KIND[r.kind][1]].color}"></span><b>${num(r.idx.length)}</b> ${KIND[r.kind][0].toLowerCase()}<span class="d">${place(r.idx)}</span></button>`).join("")
+      : `<p class="muted">${D.baseline_at ? "Nothing of this kind has changed since tracking began " + when(D.baseline_at) + "." : "Waiting for the first read."}</p>`);
+  $("side").querySelectorAll("[data-f]").forEach(b => b.onclick = () => { const f = b.dataset.f; filt.has(f) ? filt.delete(f) : filt.add(f); activity(); });
+  $("side").querySelectorAll(".act").forEach(b => b.onclick = () => { const r = rows[b.dataset.n], on = b.getAttribute("aria-pressed") === "true"; $("side").querySelectorAll(".act").forEach(x => x.setAttribute("aria-pressed", false)); if (on) { picked = null; return draw(); } b.setAttribute("aria-pressed", true); focus(r.idx); });
+}
+function focus(idx) {
+  picked = idx; const b = {x0: 1e9, y0: 1e9, x1: -1e9, y1: -1e9};
+  for (const i of idx) { const s = D.layout[i]; if (s[3] === null) continue; b.x0 = Math.min(b.x0, s[3]); b.x1 = Math.max(b.x1, s[3]); b.y0 = Math.min(b.y0, s[4]); b.y1 = Math.max(b.y1, s[4]); }
+  if (b.x1 < b.x0) return draw(); const m = size * 9; fit({x0: b.x0 - m, y0: b.y0 - m, x1: b.x1 + m, y1: b.y1 + m});
+}
+function sections() {
+  const unk = shown.includes("U"), rows = Object.entries(bySec).map(([c, b]) => { const n = {A: 0, C: 0, S: 0, H: 0, P: 0, U: 0}; for (const i of b.i) n[shown[i]]++; return {c, t: b.i.length, ...n}; });
+  rows.sort((a, b) => (b.H + b.P) - (a.H + a.P) || b.A - a.A || secName(a.c).localeCompare(secName(b.c), "he", {numeric: true}));
+  $("side").innerHTML = `<table><thead><tr><th>Section</th><th>Seats</th><th>On sale</th><th>Sold</th><th>${unk ? "Unknown" : "Not released"}</th>${unk ? "" : "<th>Released</th>"}</tr></thead><tbody>${rows.map(r => `<tr><td><button data-c="${esc(r.c)}" dir="auto">${esc(secName(r.c))}</button></td><td>${num(r.t)}</td><td>${num(r.A)}</td><td>${num(r.S + r.C)}</td><td>${num(unk ? r.U + r.H + r.P : r.H + r.P)}</td>${unk ? "" : `<td>${pct(r.A + r.C + r.S, r.t)}</td>`}</tr>`).join("")}</tbody></table>`;
+  $("side").querySelectorAll("[data-c]").forEach(b => b.onclick = () => { picked = null; const q = bySec[b.dataset.c]; if (q.x1 >= q.x0) fit(q, 40); });
+}
+function standing() {
+  const tm = D.source === "tm";
+  $("side").innerHTML = `<table><thead><tr><th>Area</th><th>Left</th>${tm ? "<th>Capacity</th>" : ""}</tr></thead><tbody>${D.standing.map(g => `<tr><td dir="auto">${esc(g.name)}</td><td>${num(g.left)}${g.window ? "+" : ""}</td>${tm ? `<td>${num(g.total)}</td>` : ""}</tr>`).join("")}</tbody></table><p class="muted">${tm ? "Boxes and standing areas have no numbered seats. “Left” is unsold, which doesn't mean it's on public sale." : "Kupat shows at most 10 tickets at a time for a standing area, so 10+ can mean any number."}${D.avail != null && !tm ? ` Kupat says ${num(D.avail)} tickets are left in total.` : ""}</p>`;
+}
+
+/* ---------- charts: three measures of very different size, so three axes ---------- */
+function charts() {
+  const S = D.series.map(p => ({t: +new Date(p.at), p})); if (D.counts && D.last_ok_at) S.push({t: +new Date(D.last_ok_at), p: D.counts});
+  const unk = (D.state || "").includes("U"), C = [["On sale", p => p.A, ST.A.color], [unk ? "Sold since added" : "Sold", p => p.S, ST.S.color], unk ? ["Pulled back", p => p.P, ST.P.color] : ["Not released", p => p.H + p.P, "#7d8894"]];
+  $("charts").innerHTML = C.map(([n]) => `<div class="panel"><h3>${n}</h3><svg viewBox="0 0 400 96" preserveAspectRatio="none" role="img" aria-label="${n} over time"></svg><div class="muted"></div></div>`).join("");
+  [...$("charts").children].forEach((el, k) => {
+    const f = C[k][1], v = S.map(s => f(s.p) || 0), svg = el.children[1], cap = el.children[2];
+    if (S.length < 2) { cap.textContent = "A line appears once something changes."; svg.style.display = "none"; return; }
+    let lo = Math.min(...v), hi = Math.max(...v); const base = `${num(v[0])} at ${when(S[0].t)} → ${num(v[v.length - 1])} now`; if (hi === lo) { hi++; lo = Math.max(0, lo - 1); }
+    const a = S[0].t, b = Math.max(S[S.length - 1].t, a + 1), X = t => 4 + (t - a) / (b - a) * 392, Y = q => 88 - (q - lo) / (hi - lo) * 80;
+    let d = `M${X(a)} ${Y(v[0])}`; for (let i = 1; i < S.length; i++) d += `H${X(S[i].t)}V${Y(v[i])}`;
+    svg.innerHTML = `<path d="M4 88H396" stroke="#e3e7ec" vector-effect="non-scaling-stroke"/><path d="${d}" fill="none" stroke="${C[k][2]}" stroke-width="2" vector-effect="non-scaling-stroke"/><path class="h" stroke="#667079" vector-effect="non-scaling-stroke"/>`;
+    cap.textContent = base;
+    svg.onpointermove = e => { const r = svg.getBoundingClientRect(), t = a + ((e.clientX - r.left) / r.width * 400 - 4) / 392 * (b - a); let i = 0; while (i < S.length - 1 && S[i + 1].t <= t) i++; svg.lastChild.setAttribute("d", `M${X(Math.min(b, Math.max(a, t)))} 4V88`); cap.textContent = `${num(v[i])} at ${when(S[i].t)}`; };
+    svg.onpointerleave = () => { svg.lastChild.setAttribute("d", ""); cap.textContent = base; };
+  });
+}
+function notes() {
+  const r = D.rules;
+  $("notes").innerHTML = (D.source === "tm" ? [
+    `Ticketmaster publishes the status of every seat, so sold, in a cart and held are read directly, about every ${every.tm || 10} seconds.`,
+    "“Not released” means unsold but not offered to the public: a section that isn't open yet, a held allocation, or box office seats.",
+    "“Sold” includes tickets issued outside the website, such as invitations and season seats.",
+    `“Bulk move to sold” is ${r.bulk} or more neighbouring seats going from on sale to sold in one read without being in a cart. That's the organiser, not a buyer.`,
+    "Seat numbers with # are Ticketmaster's internal ids. It doesn't publish the number printed on the ticket."] : [
+    `Kupat only lists seats that are for sale, read about every ${every.kupat || 60} seconds. What happened to a seat that left is inferred.`,
+    `A small group that leaves counts as in a cart, then as sold once it has stayed away ${r.cart_minutes} minutes.`,
+    `${r.bulk} or more neighbouring seats leaving in one read, or a burst far above the show's usual pace, counts as pulled by the organiser. The bar is higher in the hour after a big release.`,
+    D.from_start ? "Tracking began before the sale opened, so every seat never seen on sale is known to be unreleased." : "“Unknown” seats were already not for sale when tracking began: either sold earlier or never released. Kupat doesn't say which."]).map(t => `<li>${t}</li>`).join("");
+}
+(async () => {
+  try { await loadList(); } catch (e) { say(e.message, true); return; }
+  const want = new URLSearchParams(location.search).get("id"), m = maps.find(x => x.id === want) || maps.find(x => !x.ended) || maps[0];
+  if (m) open(m.id);
+  setInterval(() => { if (!document.hidden && (!D || !D.baseline_at) && cur) open(cur); }, 10000);
+})();
+</script>
+</body>
+</html>
