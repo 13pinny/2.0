@@ -67,7 +67,7 @@
   .time { display: flex; gap: 10px; align-items: center; padding: 8px 10px; border-top: 1px solid var(--line); }
   .time input { flex: 1; min-width: 80px; accent-color: var(--accent); }
   .time output { min-width: 118px; text-align: right; font-variant-numeric: tabular-nums; }
-  #tip { position: fixed; z-index: 60; pointer-events: none; background: #24292f; color: #fff; font-size: 12px; padding: 7px 9px; border-radius: 6px; max-width: 280px; }
+  #tip { position: fixed; z-index: 110; pointer-events: none; background: #24292f; color: #fff; font-size: 12px; padding: 7px 9px; border-radius: 6px; max-width: 280px; }
   .tabs { display: flex; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
   .side .body { max-height: min(74vh, 800px); overflow: auto; padding: 10px; }
   .filters { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }
@@ -86,6 +86,13 @@
   .notes { margin-top: 12px; padding: 10px 14px; } .notes summary { cursor: pointer; font-weight: 600; }
   .notes li { margin: 4px 0; max-width: 90ch; }
   .err { color: var(--red); }
+  .bar select, .find { border: 1px solid var(--line-2); background: var(--bg-2); border-radius: 6px; padding: 4px 8px; }
+  .find { width: 100%; padding: 7px 10px; margin-bottom: 8px; }
+  .bar .hint { flex-basis: 100%; font-size: 12px; } .bar .hint:empty { display: none; }
+  .key i { width: 12px; height: 12px; border-radius: 3px; }
+  .card .rows { font-size: 12px; margin-top: 6px; max-height: 120px; overflow: auto; } .card .rows div { display: flex; justify-content: space-between; gap: 10px; }
+  .card .go { margin-top: 8px; width: 100%; }
+  .big { position: fixed; inset: 0; z-index: 100; border-radius: 0; display: flex; flex-direction: column; } .big .stage { flex: 1; height: auto; min-height: 0; }
   .empty { padding: 34px 20px; text-align: center; margin-top: 12px; }
   @media (max-width: 1000px) { .grid { grid-template-columns: minmax(0, 1fr); } .side .body { max-height: 420px; } }
   @media (max-width: 720px) { header, main { padding-left: 10px; padding-right: 10px; } .charts { grid-template-columns: minmax(0, 1fr); }
@@ -117,16 +124,18 @@
     </div>
     <div class="tiles" id="tiles"></div>
     <div class="grid">
-      <div class="panel">
+      <div class="panel" id="mapPanel">
         <div class="bar">
           <span class="seg" role="group" aria-label="Color seats by">
-            <button data-mode="status">Status</button><button data-mode="released">Released or not</button>
+            <button data-mode="status">Status</button><button data-mode="released">Released or not</button><button data-mode="price">Price</button><button data-mode="section">By section</button>
           </span>
+          <label class="muted">Seats together <select id="together"><option value="0">Any</option><option value="1">Singles only</option><option value="2">2 or more</option><option value="3">3 or more</option><option value="4">4 or more</option><option value="5">5 or more</option><option value="6">6 or more</option><option value="8">8 or more</option><option value="10">10 or more</option></select></label>
           <span id="keys" style="display:contents"></span>
+          <span class="hint muted" id="hint" role="status"></span>
         </div>
         <div class="stage" id="stage">
           <canvas id="cv" tabindex="0" aria-label="Seat map. Drag to move, scroll or use plus and minus to zoom. Click a seat for its details, then use the arrow keys to move between seats."></canvas>
-          <div class="zoom"><button data-z="1.5" aria-label="Zoom in">+</button><button data-z="0.667" aria-label="Zoom out">−</button><button data-z="0" aria-label="Fit whole venue">⤢</button></div>
+          <div class="zoom"><button data-z="1.5" aria-label="Zoom in">+</button><button data-z="0.667" aria-label="Zoom out">−</button><button data-z="0" aria-label="Fit whole venue" title="Fit whole venue">⌂</button><button id="big" aria-label="Enlarge the map" aria-pressed="false" title="Enlarge the map">⤢</button></div>
           <div class="card" id="card" role="status" hidden></div>
           <div class="overlay" id="overlay" hidden></div>
         </div>
@@ -172,6 +181,9 @@ const TAGS = {
 };
 let maps = [], D = null, cur = null, mode = store("mode") || "status", tab = "act", hidden = new Set(), every = {};
 let filt = new Set(["released", "sold", "co"]), shown = "", at = null, picked = null, playing = null, loadSeq = 0;
+const AVAIL = [[100, "100+", "#075c38"], [50, "50+", "#0b8350"], [25, "25+", "#2fae74"], [10, "10+", "#6cc99c"], [1, "1+", "#a6dfc3"], [0, "None", "#d3d9e0"]];
+const PRICE = ["#84b9f3", "#519ced", "#257de0", "#1b64be", "#1757ac", "#0f4a96", "#0e3d7e"], DIM = "#e4e8ed";
+let together = 0, secSel = null, find = "", tiers = [], runs = [], fitMemo = {};
 let V = {k: 1, x: 0, y: 0}, B = null, size = 5, grid = null, bySec = {}, timer = null, raf = 0, sel = null, over = null;
 
 function store(k, v) { try { if (v === undefined) return localStorage.getItem("seatmap." + k); localStorage.setItem("seatmap." + k, v); } catch (e) { return null; } }
@@ -228,7 +240,7 @@ $("remove").onclick = async () => {
 /* ---------- one map ---------- */
 async function open(id) {
   const seq = ++loadSeq; clearTimeout(timer); stop();
-  cur = id; at = null; picked = null; over = null; if (!D || D.id !== id) sel = null; history.replaceState(0, "", "/seatmap?id=" + encodeURIComponent(id));
+  cur = id; at = null; picked = null; over = null; if (!D || D.id !== id) { sel = secSel = null; find = ""; hidden.clear(); } history.replaceState(0, "", "/seatmap?id=" + encodeURIComponent(id));
   [...$("maps").children].forEach(b => b.setAttribute("aria-pressed", b.dataset.id === id));
   try {
     const j = await api("/api/seatmap/map?id=" + encodeURIComponent(id));
@@ -297,17 +309,58 @@ function geometry() {
   }
   gaps.sort((a, b) => a - b); size = (gaps[gaps.length >> 1] || 5) * .84;
   L.forEach((s, i) => { if (s[3] === null) return; const k = Math.floor(s[3] / size / 2) + "," + Math.floor(s[4] / size / 2); (grid.get(k) || grid.set(k, []).get(k)).push(i); });
+  rowsOf(); priceTiers();
 }
+/* each section's outline (its rows drawn thick), and the stretches of seats that really sit side by side */
+function rowsOf() {
+  const L = D.layout; runs = []; fitMemo = {};
+  for (const b of Object.values(bySec)) {
+    b.path = new Path2D(); const rows = {};
+    for (const i of b.i) if (L[i][3] !== null) (rows[L[i][1]] ||= []).push(i);
+    /* thick enough to close the space between this section's rows */
+    const all = Object.values(rows), near = all.map(row => { const m = L[row[row.length >> 1]]; let q = 1e9; for (const o of all) if (o !== row) for (const i of o) q = Math.min(q, Math.hypot(L[i][3] - m[3], L[i][4] - m[4])); return q; }).filter(q => q < 1e9).sort((m, n) => m - n);
+    b.w = Math.min(size * 4, Math.max(size * 2.1, (near[near.length >> 1] || 0) * 1.25));
+    for (const row of all) {
+      const a = L[row[0]]; let far = a, q = 0; for (const i of row) { const d = Math.hypot(L[i][3] - a[3], L[i][4] - a[4]); if (d > q) { q = d; far = L[i]; } }
+      const ux = far[3] - a[3], uy = far[4] - a[4]; row.sort((m, n) => (L[m][3] - L[n][3]) * ux + (L[m][4] - L[n][4]) * uy);
+      const gap = row.slice(1).map((i, k) => Math.hypot(L[i][3] - L[row[k]][3], L[i][4] - L[row[k]][4])), mid = [...gap].sort((m, n) => m - n)[gap.length >> 2] || size;
+      let run = [row[0]]; b.path.moveTo(L[row[0]][3], L[row[0]][4]); b.path.lineTo(L[row[0]][3] + .01, L[row[0]][4]);
+      row.slice(1).forEach((i, k) => {
+        if (gap[k] > size * 4) b.path.moveTo(L[i][3], L[i][4]); else b.path.lineTo(L[i][3], L[i][4]);
+        if (gap[k] > mid * 1.6) { runs.push(run); run = []; } run.push(i);
+      });
+      runs.push(run);
+    }
+  }
+}
+/* seats on sale that fit the "seats together" choice */
+function fits() {
+  if (fitMemo.s === shown && fitMemo.n === together) return fitMemo.v;
+  const v = new Uint8Array(shown.length); let groups = 0;
+  if (!together) for (let i = 0; i < v.length; i++) v[i] = shown[i] === "A";
+  else for (const run of runs) for (let a = 0; a < run.length; a++) {
+    if (shown[run[a]] !== "A") continue; let z = a; while (z < run.length && shown[run[z]] === "A") z++;
+    if (together === 1 ? z - a === 1 : z - a >= together) { groups++; for (let k = a; k < z; k++) v[run[k]] = 1; } a = z;
+  }
+  fitMemo = {s: shown, n: together, v, groups}; return v;
+}
+/* one color per price, or per neighbouring prices when there are more than seven */
+function priceTiers() {
+  const all = [...new Set(D.layout.map((s, i) => D.state[i] === "X" ? 0 : +price(i) || 0).filter(Boolean))].sort((a, b) => a - b), n = Math.min(PRICE.length, all.length); tiers = [];
+  for (let k = 0; k < n; k++) { const part = all.slice(Math.floor(k * all.length / n), Math.floor((k + 1) * all.length / n)); tiers.push({lo: part[0], hi: part[part.length - 1], color: PRICE[n < 2 ? 3 : Math.round(k * (PRICE.length - 1) / (n - 1))]}); }
+}
+const tierOf = i => { const p = +price(i) || 0; return p ? tiers.findIndex(t => p >= t.lo && p <= t.hi) : -1; };
+const bucket = n => AVAIL.find(a => n >= a[0]);
 function resize() { const r = $("stage").getBoundingClientRect(), d = devicePixelRatio || 1; cv.width = r.width * d; cv.height = r.height * d; }
 function fit(b = B, pad = 24) {
   const w = cv.clientWidth, h = cv.clientHeight, bw = b.x1 - b.x0 + size * 2, bh = b.y1 - b.y0 + size * 2;
   V.k = Math.min((w - pad * 2) / bw, (h - pad * 2) / bh, 40 / size); V.x = w / 2 - (b.x0 + b.x1) / 2 * V.k; V.y = h / 2 - (b.y0 + b.y1) / 2 * V.k; draw();
 }
 const draw = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; paint(); }); };
-const stateName = s => mode === "status" ? ST[s] : REL[relOf(s)];
-function shape(c, s, x, y, r) { /* carts have a hole, pulled seats a cross: not told apart by color alone */
-  c.fillStyle = stateName(s).color; c.beginPath(); c.arc(x, y, r, 0, 7); c.fill();
-  if (r < 3 || mode !== "status") return;
+const stateName = s => mode === "released" ? REL[relOf(s)] : ST[s];
+function shape(c, s, x, y, r, col) { /* carts have a hole, pulled seats a cross: not told apart by color alone */
+  c.fillStyle = col || stateName(s).color; c.beginPath(); c.arc(x, y, r, 0, 7); c.fill();
+  if (col || r < 3 || mode === "released") return;
   if (s === "C") { c.fillStyle = "#fff"; c.beginPath(); c.arc(x, y, r * .42, 0, 7); c.fill(); }
   if (s === "P") { const q = r * .5; c.strokeStyle = "#fff"; c.lineWidth = Math.max(1, r * .25); c.beginPath(); c.moveTo(x - q, y - q); c.lineTo(x + q, y + q); c.moveTo(x + q, y - q); c.lineTo(x - q, y + q); c.stroke(); }
 }
@@ -319,31 +372,45 @@ function paint() {
     cx.fillStyle = "#e9edf2"; cx.strokeStyle = "#8b96a1"; cx.lineWidth = 1.5; cx.setLineDash([6, 4]); cx.beginPath(); s.kind === "round" ? cx.arc(x + sw / 2, y + sh / 2, sw / 2, 0, 7) : cx.roundRect(x, y, sw, sh, Math.min(10, sw / 4, sh / 4)); cx.fill(); cx.stroke(); cx.setLineDash([]);
     const long = Math.max(sw, sh), short = Math.min(sw, sh);
     if (long > 44 && short > 14) { cx.save(); cx.translate(x + sw / 2, y + sh / 2); if (tall) cx.rotate(-Math.PI / 2); cx.fillStyle = "#4b5661"; cx.textAlign = "center"; cx.textBaseline = "middle"; cx.font = "600 13px system-ui"; const two = short > 34 && long > 70; cx.fillText("Stage", 0, two ? -7 : 0); if (two) { cx.font = "11px system-ui"; cx.fillText("estimated", 0, 8); } cx.restore(); } }
-  const hot = picked && new Set(picked), order = mode === "status" ? "UHSCPA" : "UHPSCA";
-  for (const st of order) {
-    const k = mode === "status" ? st : relOf(st); if (hidden.has(k)) continue;
-    cx.globalAlpha = hot ? .22 : 1;
-    const small = r < 3; cx.fillStyle = stateName(st).color;
-    for (let i = 0; i < L.length; i++) {
-      if (shown[i] !== st || L[i][3] === null || (hot && hot.has(i))) continue;
-      const x = L[i][3] * V.k + V.x, y = L[i][4] * V.k + V.y;
-      if (x < -r || y < -r || x > w + r || y > h + r) continue;
-      if (small) cx.fillRect(x - r, y - r, r * 2, r * 2); else shape(cx, st, x, y, r);
+  const hot = picked && new Set(picked), ok = fits(), dots = [], any = shown.includes("A");
+  if (mode === "section") {
+    cx.save(); cx.translate(V.x, V.y); cx.scale(V.k, V.k); cx.lineJoin = cx.lineCap = "round"; cx.globalAlpha = hot ? .4 : 1;
+    for (const [c, b] of Object.entries(bySec)) {
+      b.n = b.i.reduce((q, i) => q + ok[i], 0); const k = bucket(b.n);
+      if (c === secSel) { cx.lineWidth = b.w + 5 / V.k; cx.strokeStyle = "#24292f"; cx.stroke(b.path); }
+      cx.lineWidth = b.w; cx.strokeStyle = hidden.has(k[1]) ? "#f0f2f5" : k[2]; cx.stroke(b.path);
     }
+    cx.restore(); cx.globalAlpha = 1;
+  } else for (let i = 0; i < L.length; i++) { /* a state that is switched off stays as a pale dot, so the room keeps its shape */
+    const st = shown[i]; if (st === "X" || L[i][3] === null || (hot && hot.has(i))) continue;
+    const x = L[i][3] * V.k + V.x, y = L[i][4] * V.k + V.y; if (x < -r || y < -r || x > w + r || y > h + r) continue;
+    let col = null, off = together && !ok[i];
+    if (mode === "price") { const t = tierOf(i); off ||= hidden.has(t) || any && st !== "A"; col = t < 0 ? "#c4ccd5" : tiers[t].color; }
+    else off ||= hidden.has(mode === "status" ? st : relOf(st));
+    dots.push([off ? 0 : "UHSCPA".indexOf(st) + 1, x, y, st, off ? DIM : col]);
   }
+  dots.sort((a, b) => a[0] - b[0]); cx.globalAlpha = hot ? .22 : 1;
+  for (const [, x, y, st, col] of dots) if (r < 3) { cx.fillStyle = col || stateName(st).color; cx.fillRect(x - r, y - r, r * 2, r * 2); } else shape(cx, st, x, y, r, col);
   cx.globalAlpha = 1;
   if (hot) for (const i of picked) { const s = L[i]; if (!s || s[3] === null) continue; const x = s[3] * V.k + V.x, y = s[4] * V.k + V.y, q = Math.max(r, 2.5); shape(cx, shown[i], x, y, q); cx.strokeStyle = "#24292f"; cx.lineWidth = 1.5; cx.beginPath(); cx.arc(x, y, q + 1.5, 0, 7); cx.stroke(); }
   for (const i of new Set([over, sel])) { if (i === null || !L[i] || L[i][3] === null) continue; /* the seat under the pointer, and the open one */
     const x = L[i][3] * V.k + V.x, y = L[i][4] * V.k + V.y, q = Math.max(r, 4.5); shape(cx, shown[i], x, y, q);
     cx.lineWidth = i === sel ? 5 : 3; cx.strokeStyle = "#fff"; cx.beginPath(); cx.arc(x, y, q + 2, 0, 7); cx.stroke(); cx.lineWidth = i === sel ? 2.5 : 1.5; cx.strokeStyle = "#24292f"; cx.stroke(); }
-  if (size * V.k > 24) { cx.fillStyle = "#fff"; cx.font = Math.min(12, size * V.k * .36) + "px system-ui"; cx.textAlign = "center"; cx.textBaseline = "middle";
-    L.forEach((s, i) => { if (s[3] === null || !"ASC".includes(shown[i]) || mode === "status" && shown[i] === "C") return; const x = s[3] * V.k + V.x, y = s[4] * V.k + V.y; if (x > 0 && y > 0 && x < w && y < h) cx.fillText(s[2], x, y); }); }
+  if (size * V.k > 24 && mode !== "section") { cx.fillStyle = "#fff"; cx.font = Math.min(12, size * V.k * .36) + "px system-ui"; cx.textAlign = "center"; cx.textBaseline = "middle";
+    L.forEach((s, i) => { if (s[3] === null || !"ASC".includes(shown[i]) || shown[i] === "C" && mode === "status" || together && !ok[i] || mode === "price" && any && shown[i] !== "A" || hidden.has(mode === "price" ? tierOf(i) : mode === "status" ? shown[i] : relOf(shown[i]))) return; const x = s[3] * V.k + V.x, y = s[4] * V.k + V.y; if (x > 0 && y > 0 && x < w && y < h) cx.fillText(s[2], x, y); }); }
   cx.font = "600 12px system-ui"; cx.textAlign = "center"; cx.textBaseline = "middle"; cx.lineWidth = 4; cx.lineJoin = "round";
-  if (size * V.k < 16) for (const [c, b] of Object.entries(bySec)) {
+  if (size * V.k < 16 || mode === "section") for (const [c, b] of Object.entries(bySec)) {
     if (b.x1 < b.x0 || Math.max(b.x1 - b.x0, b.y1 - b.y0) * V.k < 52) continue;
     const t = secName(c), x = (b.x0 + b.x1) / 2 * V.k + V.x, y = (b.y0 + b.y1) / 2 * V.k + V.y;
     cx.strokeStyle = "rgba(255,255,255,.9)"; cx.strokeText(t, x, y); cx.fillStyle = "#24292f"; cx.fillText(t, x, y);
+    const sub = mode === "section" ? b.n ? num(b.n) : "" : mode === "price" ? secPrice(b, ok, any) : ""; if (!sub) continue;
+    cx.strokeText(sub, x, y + 15); cx.fillText(sub, x, y + 15);
   }
+}
+/* "₪299+" for the cheapest matching seats of a section, and how many there are */
+function secPrice(b, ok, any) {
+  let lo = 0, hi = 0, n = 0; for (const i of b.i) { if (any && !ok[i]) continue; const p = +price(i) || 0; if (!p || hidden.has(tierOf(i))) continue; n++; lo = lo ? Math.min(lo, p) : p; hi = Math.max(hi, p); }
+  return lo ? "₪" + num(lo) + (hi > lo ? "+" : "") + (any ? " · " + num(n) : "") : "";
 }
 const secName = c => (D.blocks[c] || {}).name || c;
 function hit(e) {
@@ -357,9 +424,10 @@ function zoom(f, x = cv.clientWidth / 2, y = cv.clientHeight / 2) { const k = Ma
 const pts = new Map(); let pinch = 0, moved = 0;
 cv.addEventListener("wheel", e => { e.preventDefault(); const r = cv.getBoundingClientRect(); zoom(Math.exp(-e.deltaY * .0016), e.clientX - r.left, e.clientY - r.top); }, {passive: false});
 cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); moved = 0; pinch = 0; };
-cv.onpointerup = cv.onpointercancel = e => { pts.delete(e.pointerId); pinch = 0; if (e.type === "pointerup" && moved < (e.pointerType === "touch" ? 12 : 5) && D) { const i = hit(e); $("tip").hidden = true; over = null; if (i === null) { picked = null; side(); } choose(i, e); } };
+cv.onpointerup = cv.onpointercancel = e => { pts.delete(e.pointerId); pinch = 0; if (e.type === "pointerup" && moved < (e.pointerType === "touch" ? 12 : 5) && D) { const i = hit(e); $("tip").hidden = true; over = null; if (i === null) { picked = null; side(); } if (mode === "section") return openSec(i === null ? null : D.layout[i][0]); choose(i, e); } };
 cv.onpointermove = e => {
   if (!D) return; const p = pts.get(e.pointerId);
+  if (!p && mode === "section") { const i = hit(e); cv.style.cursor = i === null ? "" : "pointer"; return secTip(e, i === null ? null : D.layout[i][0]); }
   if (!p) { const i = hit(e); if (i !== over) { over = i; draw(); } cv.style.cursor = i === null ? "" : "pointer"; return i === sel && i !== null ? void ($("tip").hidden = true) : tip(e, i); }
   const dx = e.clientX - p[0], dy = e.clientY - p[1]; moved += Math.abs(dx) + Math.abs(dy); pts.set(e.pointerId, [e.clientX, e.clientY]); $("tip").hidden = true;
   if (pts.size === 2) { const [a, b] = [...pts.values()], q = Math.hypot(a[0] - b[0], a[1] - b[1]), r = cv.getBoundingClientRect(); if (pinch) zoom(q / pinch, (a[0] + b[0]) / 2 - r.left, (a[1] + b[1]) / 2 - r.top); pinch = q; }
@@ -367,7 +435,7 @@ cv.onpointermove = e => {
 };
 cv.onpointerleave = () => { $("tip").hidden = true; if (over !== null) { over = null; draw(); } };
 cv.onkeydown = e => { if (sel !== null) { const s = {ArrowLeft: "l", ArrowRight: "r", ArrowUp: "u", ArrowDown: "d"}[e.key]; if (s || e.key === "Escape") { e.preventDefault(); return choose(s ? step(s) ?? sel : null); } } const k = {"+": [1.4], "=": [1.4], "-": [.7]}[e.key], m = {ArrowLeft: [50, 0], ArrowRight: [-50, 0], ArrowUp: [0, 50], ArrowDown: [0, -50]}[e.key]; if (k) zoom(k[0]); else if (m) { V.x += m[0]; V.y += m[1]; draw(); } else if (e.key === "0") fit(); else return; e.preventDefault(); };
-document.querySelector(".zoom").onclick = e => { const z = e.target.dataset.z; if (z === undefined) return; if (+z) zoom(+z); else { picked = null; sel = null; card(); side(); fit(); } };
+document.querySelector(".zoom").onclick = e => { const z = e.target.dataset.z; if (z === undefined) return; if (+z) zoom(+z); else { picked = null; sel = secSel = null; card(); side(); fit(); } };
 new ResizeObserver(() => { if (D && !$("view").hidden) { resize(); draw(); } }).observe($("stage"));
 const seatNo = s => (D.source === "tm" ? "seat #" : "seat ") + s[2];
 function price(i) { if (D.source === "tm") return (D.blocks[D.layout[i][0]] || {}).price; return (D.prices[D.tag_names[D.tags[i]]] || {}).price; }
@@ -385,7 +453,7 @@ function step(dir) {
   return best;
 }
 function choose(i, e) {
-  sel = i; card();
+  sel = i; secSel = null; card();
   if (i !== null && D.layout[i][3] !== null) {
     const s = D.layout[i], w = cv.clientWidth, h = cv.clientHeight, want = 20 / size;
     if (e && size * V.k < 12) { V.k = want; V.x = w / 2 - s[3] * want; V.y = h * .4 - s[4] * want; } /* too small to tell apart: come closer */
@@ -394,16 +462,36 @@ function choose(i, e) {
   }
   draw();
 }
+function counts(c) { const n = {A: 0, C: 0, S: 0, H: 0, P: 0, U: 0}; for (const i of bySec[c].i) n[shown[i]]++; return n; }
+function openSec(c, zoomTo) { secSel = c; sel = null; card(); if (c !== null && zoomTo) { picked = null; const q = bySec[c]; if (q.x1 >= q.x0) fit(q, 60); } draw(); }
+function secTip(e, c) {
+  const t = $("tip"); if (c === null || e.pointerType === "touch" || c === secSel) { t.hidden = true; return; }
+  const n = counts(c), b = bySec[c], ok = fits(), m = b.i.reduce((q, i) => q + ok[i], 0);
+  t.innerHTML = `<b dir="auto">${esc(secName(c))}</b><br>${num(n.A)} of ${num(b.i.length)} seats on sale${together ? `<br>${num(m)} ${togetherText()}` : ""}<br>${num(n.S)} sold`; t.hidden = false;
+  t.style.left = Math.max(4, Math.min(e.clientX + 14, innerWidth - t.offsetWidth - 8)) + "px"; t.style.top = (e.clientY + 18 + t.offsetHeight > innerHeight ? e.clientY - t.offsetHeight - 10 : e.clientY + 18) + "px";
+}
+const togetherText = () => together === 1 ? "are single seats" : `are in groups of ${together} or more`;
+function secCard(c) {
+  const el = $("card"), n = counts(c), b = bySec[c], unk = n.U > 0, ok = fits(), by = {};
+  for (const i of b.i) if (ok[i]) { const g = D.source === "kupat" ? (D.prices[D.tag_names[D.tags[i]]] || {}).name || "" : "", k = g + "|" + (price(i) || ""); by[k] = (by[k] || 0) + 1; }
+  const line = (l, v) => `<div><span>${l}</span><span>${v}</span></div>`;
+  el.innerHTML = `<button class="x" data-s="x" aria-label="Close section details">×</button><b dir="auto">${esc(secName(c))}</b>${num(n.A)} of ${num(b.i.length)} seats on sale
+    <div class="rows">${n.C ? line("In carts", num(n.C)) : ""}${line(unk ? "Sold since added" : "Sold", num(n.S))}${unk ? line("Unknown", num(n.U)) : ""}${n.H + n.P || !unk ? line("Not released", num(n.H + n.P)) : ""}</div>
+    ${n.A ? `<div class="rows"><strong>${together ? "On sale, " + (together === 1 ? "singles" : together + "+ together") : "On sale by price"}</strong>${Object.entries(by).sort((x, y) => +x[0].split("|").pop() - +y[0].split("|").pop()).map(([k, v]) => { const q = k.lastIndexOf("|"), p = k.slice(q + 1); return line(`<bdi>${esc(k.slice(0, q))}</bdi> ${p ? "₪" + num(p) : "No price listed"}`, num(v)); }).join("") || line("None", 0)}</div>` : ""}
+    ${mode === "section" ? `<button class="go" data-s="seats">Show the seats</button>` : ""}`;
+  el.hidden = false;
+}
 function card() {
+  if (secSel !== null && D && bySec[secSel]) return secCard(secSel);
   const c = $("card"); if (sel === null || !D || !D.layout[sel]) { c.hidden = true; return; }
   const s = D.layout[sel], st = shown[sel], tag = at === null && D.source === "tm" ? TAGS[D.tag_names[D.tags[sel]]] : "", pr = price(sel), lim = at === null ? Infinity : at;
   const log = D.changes.filter(q => +new Date(q[1]) <= lim && q[5].includes(sel)).reverse(), was = document.activeElement?.dataset?.s;
   c.innerHTML = `<button class="x" data-s="x" aria-label="Close seat details">×</button><b dir="auto">${esc(secName(s[0]))}</b>Row ${esc(s[1])} · ${esc(seatNo(s))}${pr ? " · ₪" + num(pr) : ""}<br><span class="dot" style="background:${ST[st].color}"></span>${ST[st].name}${tag && st !== "A" ? " · " + tag : ""}
-    <div class="log">${log.length ? log.map(q => `${when(q[1])} ${KIND[q[2]][0].toLowerCase()}`).join("<br>") : "No change since tracking began" + (D.baseline_at ? " " + when(D.baseline_at) : "")}</div>
+    <div class="log">${log.length ? log.map(q => `${when(q[1])} ${KIND[q[2]][0].toLowerCase()}`).join("<br>") + "<br>" : ""}${D.baseline_at && ST[D.baseline[sel]] ? `${when(D.baseline_at)} tracking began: ${ST[D.baseline[sel]].name.toLowerCase()}` : ""}</div>
     <div class="step">${[["l", "←", "left"], ["r", "→", "right"], ["u", "↑", "up"], ["d", "↓", "down"]].map(([k, a, n]) => `<button data-s="${k}" aria-label="Next seat ${n}" ${step(k) === null ? "disabled" : ""}>${a}</button>`).join("")}</div>`;
   c.hidden = false; if (was) c.querySelector(`[data-s="${was}"]`)?.focus();
 }
-$("card").onclick = e => { const k = e.target.dataset.s; if (!k) return; if (k === "x") { choose(null); cv.focus(); } else choose(step(k) ?? sel); };
+$("card").onclick = e => { const k = e.target.dataset.s; if (!k) return; if (k === "x") { choose(null); cv.focus(); } else if (k === "seats") { const c = secSel; setMode("status"); openSec(c, true); } else choose(step(k) ?? sel); };
 function tip(e, i) {
   const t = $("tip"); if (i === null || e.pointerType === "touch") { t.hidden = true; return; }
   const s = D.layout[i], st = shown[i], tag = at === null && D.source === "tm" ? TAGS[D.tag_names[D.tags[i]]] : "", pr = price(i);
@@ -413,13 +501,28 @@ function tip(e, i) {
 }
 
 /* ---------- legend ---------- */
-document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { mode = b.dataset.mode; store("mode", mode); hidden.clear(); keys(); draw(); });
+function setMode(m) { mode = m; store("mode", m); hidden.clear(); if (m === "section") { sel = null; } card(); keys(); draw(); }
+document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => setMode(b.dataset.mode));
+$("together").onchange = e => { together = +e.target.value; keys(); card(); draw(); };
+function enlarge(on) { $("mapPanel").classList.toggle("big", on); $("big").setAttribute("aria-pressed", on); $("big").setAttribute("aria-label", on ? "Back to normal size" : "Enlarge the map"); $("big").title = $("big").getAttribute("aria-label"); document.body.style.overflow = on ? "hidden" : ""; resize(); fit(); }
+$("big").onclick = () => enlarge(!$("mapPanel").classList.contains("big"));
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !e.defaultPrevented && $("mapPanel").classList.contains("big")) enlarge(false); });
 function keys() {
+  if (!["status", "released", "price", "section"].includes(mode)) mode = "status";
   document.querySelectorAll("[data-mode]").forEach(b => b.setAttribute("aria-pressed", b.dataset.mode === mode));
-  const c = tally(shown), n = {}; for (const k in c) { const q = mode === "status" ? k : relOf(k); n[q] = (n[q] || 0) + c[k]; }
-  const set = mode === "status" ? ST : REL;
-  $("keys").innerHTML = Object.keys(set).filter(k => n[k]).map(k => `<button class="key" data-k="${k}" aria-pressed="${!hidden.has(k)}" title="Show or hide"><canvas width="24" height="24"></canvas>${set[k].name} ${num(n[k])}</button>`).join("");
-  $("keys").querySelectorAll("button").forEach(b => { shape(b.firstChild.getContext("2d"), mode === "status" ? b.dataset.k : {R: "S", N: "H", U: "U"}[b.dataset.k], 12, 12, 11); b.onclick = () => { const k = b.dataset.k; hidden.has(k) ? hidden.delete(k) : hidden.add(k); b.setAttribute("aria-pressed", !hidden.has(k)); draw(); }; });
+  const c = tally(shown), n = {}, ok = fits(), any = c.A > 0; let list;
+  if (mode === "price") {
+    for (let i = 0; i < shown.length; i++) if (shown[i] !== "X" && (any ? ok[i] : true)) { const t = tierOf(i); n[t] = (n[t] || 0) + 1; }
+    list = [...tiers.map((t, k) => [k, t.color, "₪" + num(t.lo) + (t.hi > t.lo ? "–" + num(t.hi) : "")]), [-1, "#c4ccd5", "No price listed"]].filter(t => n[t[0]]);
+  } else if (mode === "section") {
+    for (const b of Object.values(bySec)) { const k = bucket(b.i.reduce((q, i) => q + ok[i], 0))[1]; n[k] = (n[k] || 0) + 1; }
+    list = AVAIL.filter(a => n[a[1]]).map(a => [a[1], a[2], a[1]]);
+  } else { for (const k in c) { const q = mode === "status" ? k : relOf(k); n[q] = (n[q] || 0) + c[k]; } const set = mode === "status" ? ST : REL; list = Object.keys(set).filter(k => n[k]).map(k => [k, null, set[k].name]); }
+  $("keys").innerHTML = list.map(([k, col, name]) => `<button class="key" data-k="${k}" aria-pressed="${!hidden.has(k)}" title="Show or dim">${col ? `<i style="background:${col}"></i>` : `<canvas width="24" height="24"></canvas>`}${name}${mode === "section" ? ` · ${num(n[k])} section${n[k] === 1 ? "" : "s"}` : mode === "price" ? " · " + num(n[k]) + " seats" : " " + num(n[k])}</button>`).join("");
+  $("keys").querySelectorAll("button").forEach((b, z) => { const k = list[z][0]; if (!list[z][1]) shape(b.firstChild.getContext("2d"), mode === "status" ? k : {R: "S", N: "H", U: "U"}[k], 12, 12, 11); b.onclick = () => { hidden.has(k) ? hidden.delete(k) : hidden.add(k); b.setAttribute("aria-pressed", !hidden.has(k)); draw(); }; });
+  let hit = 0; for (const x of ok) hit += x; const g = fitMemo.groups;
+  $("hint").textContent = [together ? `${num(hit)} of ${num(c.A)} seats on sale ${togetherText()}${together > 1 ? ` (${num(g)} group${g === 1 ? "" : "s"})` : ""}.` : "",
+    mode === "price" ? any ? `Seats on sale, colored by price.${D.source === "tm" ? " Ticketmaster lists one starting price per section." : ""}` : "Nothing is on sale, so every seat is colored by the last price listed." : mode === "section" ? "Sections shaded by how many seats are on sale. Click one for details." : ""].filter(Boolean).join(" ");
 }
 
 /* ---------- history ---------- */
@@ -474,10 +577,21 @@ function focus(idx) {
   if (b.x1 < b.x0) return draw(); const m = size * 9; fit({x0: b.x0 - m, y0: b.y0 - m, x1: b.x1 + m, y1: b.y1 + m});
 }
 function sections() {
-  const unk = shown.includes("U"), rows = Object.entries(bySec).map(([c, b]) => { const n = {A: 0, C: 0, S: 0, H: 0, P: 0, U: 0}; for (const i of b.i) n[shown[i]]++; return {c, t: b.i.length, ...n}; });
+  if (!$("find")) {
+    $("side").innerHTML = `<input class="find" id="find" type="search" placeholder="Search section" aria-label="Search section"><div id="secs"></div>`;
+    $("find").value = find; $("find").oninput = e => { find = e.target.value; secTable(); };
+    $("secs").onclick = e => { const c = e.target.closest("[data-c]"); if (c) openSec(c.dataset.c, true); };
+  }
+  secTable();
+}
+function secTable() {
+  const unk = shown.includes("U"), q = find.trim().toLowerCase(), end = at === null ? Date.now() : at, hot = {};
+  for (const c of D.changes) { const t = +new Date(c[1]); if (t > end || t < end - 864e5) continue; const g = (c[4] === "S") - (c[3] === "S"); if (g) for (const i of c[5]) { const b = D.layout[i][0]; hot[b] = (hot[b] || 0) + g; } }
+  const fast = Object.entries(hot).filter(h => h[1] > 0 && bySec[h[0]]).sort((a, b) => b[1] - a[1]).slice(0, 4);
+  const rows = Object.entries(bySec).filter(([c]) => !q || (secName(c) + " " + c).toLowerCase().includes(q)).map(([c, b]) => ({c, t: b.i.length, ...counts(c)}));
   rows.sort((a, b) => (b.H + b.P) - (a.H + a.P) || b.A - a.A || secName(a.c).localeCompare(secName(b.c), "he", {numeric: true}));
-  $("side").innerHTML = `<table><thead><tr><th>Section</th><th>Seats</th><th>On sale</th><th>Sold</th><th>${unk ? "Unknown" : "Not released"}</th>${unk ? "" : "<th>Released</th>"}</tr></thead><tbody>${rows.map(r => `<tr><td><button data-c="${esc(r.c)}" dir="auto">${esc(secName(r.c))}</button></td><td>${num(r.t)}</td><td>${num(r.A)}</td><td>${num(r.S + r.C)}</td><td>${num(unk ? r.U + r.H + r.P : r.H + r.P)}</td>${unk ? "" : `<td>${pct(r.A + r.C + r.S, r.t)}</td>`}</tr>`).join("")}</tbody></table>`;
-  $("side").querySelectorAll("[data-c]").forEach(b => b.onclick = () => { picked = null; const q = bySec[b.dataset.c]; if (q.x1 >= q.x0) fit(q, 40); });
+  $("secs").innerHTML = (fast.length && !q ? `<div class="muted">Selling fastest, last 24 hours</div><div class="filters">${fast.map(([c, n]) => `<button class="chip" data-c="${esc(c)}"><bdi>${esc(secName(c))}</bdi> · ${num(n)}</button>`).join("")}</div>` : "") +
+    (rows.length ? `<table><thead><tr><th>Section</th><th>Seats</th><th>On sale</th><th>Sold</th><th>${unk ? "Unknown" : "Not released"}</th>${unk ? "" : "<th>Released</th>"}</tr></thead><tbody>${rows.map(r => `<tr><td><button data-c="${esc(r.c)}" dir="auto">${esc(secName(r.c))}</button></td><td>${num(r.t)}</td><td>${num(r.A)}</td><td>${num(r.S + r.C)}</td><td>${num(unk ? r.U + r.H + r.P : r.H + r.P)}</td>${unk ? "" : `<td>${pct(r.A + r.C + r.S, r.t)}</td>`}</tr>`).join("")}</tbody></table>` : `<p class="muted">No section matches.</p>`);
 }
 function standing() {
   const tm = D.source === "tm";
