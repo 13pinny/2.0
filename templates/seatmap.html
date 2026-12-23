@@ -245,7 +245,7 @@ async function refresh() {
     const last = D.changes.length ? D.changes[D.changes.length - 1][0] : 0;
     const j = await api(`/api/seatmap/map?id=${encodeURIComponent(id)}&since=${last}`);
     if (seq !== loadSeq) return;
-    if (j.seats_n !== D.layout.length || (!D.baseline_at && j.baseline_at)) return open(id);
+    if (j.seats_n !== D.layout.length - (D.state.match(/X/g) || []).length || (!D.baseline_at && j.baseline_at)) return open(id);
     const add = j.changes; delete j.changes; Object.assign(D, j); D.changes.push(...add);
     if (at === null) shown = D.state;
     head(); tiles(); if (add.length) { keys(); side(); charts(); draw(); card(); }
@@ -263,9 +263,9 @@ function head() {
   $("overlay").hidden = !!D.layout.length;
   $("overlay").textContent = D.baseline_at ? "This date has no numbered seats, only standing areas or boxes. See the tab on the right." : D.last_error ? "Couldn't read this map yet. It will keep trying." : "Reading every seat for the first time…";
 }
-function tally(s) { const c = {A: 0, C: 0, S: 0, H: 0, P: 0, U: 0}; for (const x of s) c[x]++; return c; }
+function tally(s) { const c = {A: 0, C: 0, S: 0, H: 0, P: 0, U: 0}; for (const x of s) if (x !== "X") c[x]++; return c; }
 function tiles() {
-  const c = tally(shown), n = shown.length, rel = c.A + c.C + c.S, un = c.H + c.P;
+  const c = tally(shown), n = Object.values(c).reduce((a, b) => a + b), rel = c.A + c.C + c.S, un = c.H + c.P;
   const t = (l, v, s) => `<div class="panel tile"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${s}</div></div>`;
   let h = t("Seats in venue", num(n), "numbered seats");
   if (c.U) h += t("Released since added", num(D.baseline ? rel : 0), "on sale, in carts or sold") + t("Unknown", num(c.U), "sold or never released");
@@ -281,6 +281,7 @@ const cv = $("cv"), cx = cv.getContext("2d");
 function geometry() {
   const L = D.layout; B = null; bySec = {}; grid = new Map();
   L.forEach((s, i) => {
+    if (D.state[i] === "X") return; /* a spot in the hall template this show has no seat on */
     (bySec[s[0]] ||= {i: [], x0: 1e9, y0: 1e9, x1: -1e9, y1: -1e9}).i.push(i);
     if (s[3] === null) return;
     B ||= {x0: 1e9, y0: 1e9, x1: -1e9, y1: -1e9};
@@ -315,7 +316,7 @@ function paint() {
   const d = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight, L = D.layout, r = Math.max(size * V.k / 2, .7);
   cx.setTransform(d, 0, 0, d, 0, 0); cx.clearRect(0, 0, w, h);
   if (D.stage) { const s = D.stage, x = s.x * V.k + V.x, y = s.y * V.k + V.y, sw = s.w * V.k, sh = s.h * V.k, tall = sh > sw * 1.4;
-    cx.fillStyle = "#e9edf2"; cx.strokeStyle = "#8b96a1"; cx.lineWidth = 1.5; cx.setLineDash([6, 4]); cx.beginPath(); cx.roundRect(x, y, sw, sh, Math.min(10, sw / 4, sh / 4)); cx.fill(); cx.stroke(); cx.setLineDash([]);
+    cx.fillStyle = "#e9edf2"; cx.strokeStyle = "#8b96a1"; cx.lineWidth = 1.5; cx.setLineDash([6, 4]); cx.beginPath(); s.kind === "round" ? cx.arc(x + sw / 2, y + sh / 2, sw / 2, 0, 7) : cx.roundRect(x, y, sw, sh, Math.min(10, sw / 4, sh / 4)); cx.fill(); cx.stroke(); cx.setLineDash([]);
     const long = Math.max(sw, sh), short = Math.min(sw, sh);
     if (long > 44 && short > 14) { cx.save(); cx.translate(x + sw / 2, y + sh / 2); if (tall) cx.rotate(-Math.PI / 2); cx.fillStyle = "#4b5661"; cx.textAlign = "center"; cx.textBaseline = "middle"; cx.font = "600 13px system-ui"; const two = short > 34 && long > 70; cx.fillText("Stage", 0, two ? -7 : 0); if (two) { cx.font = "11px system-ui"; cx.fillText("estimated", 0, 8); } cx.restore(); } }
   const hot = picked && new Set(picked), order = mode === "status" ? "UHSCPA" : "UHPSCA";
@@ -509,7 +510,9 @@ function notes() {
     `“Bulk move to sold” is ${r.bulk} or more neighbouring seats going from on sale to sold in one read without being in a cart. That's the organiser, not a buyer.`,
     "Seat numbers with # are Ticketmaster's internal ids. It doesn't publish the number printed on the ticket.",
     (D.bent ? "Ticketmaster lists sections as straight blocks. The curve is worked out from how much each section widens toward the back, so it is close to the real room but not exact." : "Sections are drawn where Ticketmaster's seat data puts them.")
-      + (D.stage ? " The stage is an estimate from the way this show's rows face. Its real outline isn't published." : "")] : [
+      + (D.stage ? " The stage is an estimate from the way this show's rows face. Its real outline isn't published." : "")
+      + (D.stage && D.stage.kind === "round" ? " Floor rows are drawn as arcs because their seat counts and numbering run around a middle stage. How many seats each row has is Ticketmaster's; where exactly the row sits is estimated." : ""),
+    ...(D.state.includes("X") ? [`${num(D.state.match(/X/g).length)} spots in the hall's standard floor plan aren't used at this show, so they are left out.`] : [])] : [
     `Kupat only lists seats that are for sale, read about every ${every.kupat || 60} seconds. What happened to a seat that left is inferred.`,
     `A small group that leaves counts as in a cart, then as sold once it has stayed away ${r.cart_minutes} minutes.`,
     `${r.bulk} or more neighbouring seats leaving in one read, or a burst far above the show's usual pace, counts as pulled by the organiser. The bar is higher in the hour after a big release.`,
