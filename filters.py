@@ -42,9 +42,13 @@ _NUM_RE = re.compile(r"\d+")
 
 def _seat_number(seat):
     """Pull the numeric seat-position from a normalized seat dict.
+    `_col` (kupat's position on the drawn map) wins over the printed number,
+    which isn't always consecutive between neighbours or even numeric.
     Falls back to the raw `l` (ticketmaster) when `seat` is missing.
     Returns None if no digits are present."""
-    val = seat.get("seat")
+    val = seat.get("_col")
+    if val is None:
+        val = seat.get("seat")
     if val is None:
         val = seat.get("l")
     if val is None:

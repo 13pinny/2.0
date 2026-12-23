@@ -3870,7 +3870,8 @@ def tm_replace_seat_state(watcher_id, seats):
             block = str(s.get("block") or s.get("b") or "")
             row = str(s.get("row") or s.get("r") or "")
             num = str(s.get("seat") if s.get("seat") is not None else (s.get("l") if s.get("l") is not None else ""))
-            key = f"{block}|{row}|{num}"
+            # kupat identifies a seat by grid position, not its printed label.
+            key = s.get("_key") or f"{block}|{row}|{num}"
             if s.get("_perf"):
                 key = f"{s['_perf']}|{key}"
             # Unconfirmed sold-out-perf seats: mirror ticketmaster.event_seat_key's
