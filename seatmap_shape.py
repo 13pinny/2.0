@@ -12,6 +12,11 @@ borrowed from another site or another show.
     and are left exactly where Ticketmaster put them.
   * Wedges on several sides of the floor -> bowl, laid around an oval. Wedges all
     facing one way -> fan, laid on an arc around the stage.
+  * Floor blocks are drawn as full rectangles, but positions the show doesn't use
+    are parked (seatmap.tm_spare) and left out here. When what remains fans out
+    or tapers around a middle (MMM37's "360" stage: rows of 24, 17, 18, 17, 14...
+    numbered clockwise block after block), the rows are arcs around a round
+    stage. Constant rows (SMM02's fight ring) stay straight.
   * The stage goes where the floor rows look: in the hole when floor blocks face
     each other, else past the front row. Its real outline (runways, round
     stages) isn't published, so it is an ESTIMATE and the page says so.
@@ -35,7 +40,7 @@ def _num(row):
 
 
 class _Block:
-    def __init__(self, code, seats):
+    def __init__(self, code, seats, spare=()):
         self.code, self.idx = code, [i for i, _ in seats]
         self.pts = [(s[3], s[4]) for _, s in seats]
         xs, ys = [p[0] for p in self.pts], [p[1] for p in self.pts]
@@ -50,6 +55,10 @@ class _Block:
         if len(rows) < 3 or n < MAJOR:
             return
         mr = sum(r * len(v) for r, v in rows.items()) / n
+        self.real = defaultdict(list)                   # row -> seats this show uses
+        for (i, s), p in zip(seats, self.pts):
+            if i not in spare and _num(s[1]) is not None:
+                self.real[_num(s[1])].append((i, p))
         gx = sum((r - mr) * p[0] for r, v in rows.items() for p in v)
         gy = sum((r - mr) * p[1] for r, v in rows.items() for p in v)
         if not (gx or gy):
@@ -141,7 +150,47 @@ def _tiers(blocks):
     return out
 
 
-def _bowl(tiers, floor):
+def _round(floor):
+    """How the floor sits around a round stage: {radius, reach, turn: {block: angle}},
+    or None when its rows aren't arcs."""
+    look = [b for b in floor if b.real]
+    if len(look) < 4 or len({b.face for b in look}) < 2:
+        return None
+    sizes = {b: [len(v) for v in b.real.values()] for b in look}
+    curved = sum(sum(n) for b, n in sizes.items() if max(n) >= 1.4 * min(n))
+    if curved < .5 * sum(map(sum, sizes.values())):
+        return None
+    cx = (min(b.box[0] for b in look) + max(b.box[2] for b in look)) / 2
+    cy = (min(b.box[1] for b in look) + max(b.box[3] for b in look)) / 2
+    if any((cx - b.c[0]) * b.face[0] + (cy - b.c[1]) * b.face[1] <= 0 for b in look):
+        return None
+    w = max(abs(b.front()[0] - cx) for b in look) or 1
+    h = max(abs(b.front()[1] - cy) for b in look) or 1
+    at = {b: math.atan2((b.front()[1] - cy) / h, (b.front()[0] - cx) / w) for b in look}
+    order = sorted(look, key=at.get)
+
+    def need(b, r):
+        out = 0
+        for v in b.real.values():
+            us = [b._local(p) for _, p in v]
+            out = max(out, (max(u for u, _ in us) - min(u for u, _ in us) + 5) / (r + us[0][1] - b.v0))
+        return out
+
+    r = 40.0
+    while sum(need(b, r) for b in order) + len(order) * GAP / r > 2 * math.pi:
+        r += 2
+    gap = (2 * math.pi - sum(need(b, r) for b in order)) / len(order)
+    turn, a = {}, 0.0
+    for b in order:
+        a += need(b, r) / 2
+        turn[b] = a
+        a += need(b, r) / 2 + gap
+    off = math.atan2(sum(math.sin(at[b] - turn[b]) for b in order), sum(math.cos(at[b] - turn[b]) for b in order))
+    reach = r + max(b._local(p)[1] - b.v0 for b in look for v in b.real.values() for _, p in v)
+    return {"radius": r, "reach": reach, "turn": {b: t + off for b, t in turn.items()}, "c": (cx, cy)}
+
+
+def _bowl(tiers, floor, reach=None):
     """{block: (point, turn)} for stands around an oval, or None."""
     rings = [bs for bs, flat, w in tiers if not flat and w >= WEDGE and len(bs) >= 6 and len({b.face for b in bs}) >= 3]
     if not rings:
@@ -165,6 +214,7 @@ def _bowl(tiers, floor):
                        max(abs(b.front()[1] - cy) for b in bs if b.face[1]) if any(b.face[1] for b in bs) else 0)
     rings.sort(key=lambda bs: sum(size(bs)))
     placed, inner = {}, None
+    placed["c"] = (cx, cy)
     for bs in rings:
         a, b_ = size(bs)
         if not (a and b_):
@@ -177,7 +227,9 @@ def _bowl(tiers, floor):
         else:
             if a > OVAL * b_:                           # the straight drawing stretches the long side
                 a, b_ = math.sqrt(a * b_ * OVAL), math.sqrt(a * b_ / OVAL)
-            for x, y in [p for f in floor for p in f.pts]:
+            if reach:                                   # room for a round floor
+                a, b_ = max(a, reach + 30), max(b_, reach + 30)
+            for x, y in [] if reach else [p for f in floor for p in f.pts]:
                 k = math.hypot((x - cx) / a, (y - cy) / b_)
                 if k > .93:
                     a, b_ = a * k / .93, b_ * k / .93
@@ -258,7 +310,8 @@ def _stage(blocks, floor, pos, bent):
     for b in look:
         votes[b.face] += len(b.idx)
     total, (face, most) = sum(votes.values()), max(votes.items(), key=lambda kv: kv[1])
-    pts = {b: [pos[i] for i in b.idx] for b in look}
+    pts = {b: [pos[i] for i in b.idx if pos[i]] for b in look}
+    look = [b for b in look if pts[b]]
     seats = [p for p in pos if p]
     if most >= .7 * total:
         kind = "end"
@@ -311,8 +364,9 @@ def _stage(blocks, floor, pos, bent):
     return None
 
 
-def shape(layout):
+def shape(layout, spare=()):
     """(positions, stage, bent) for layout rows [block, row, seat, x, y, ...].
+    `spare` holds the indices that aren't seats at this show.
 
     positions[i] is (x, y) or None; bent is "bowl", "fan" or None (left as
     Ticketmaster drew it)."""
@@ -321,10 +375,12 @@ def shape(layout):
     for i, s in enumerate(layout):
         if s[3] is not None:
             by[s[0]].append((i, s))
-    blocks = [_Block(c, v) for c, v in sorted(by.items())]
+    blocks = [_Block(c, v, spare) for c, v in sorted(by.items())]
     tiers = _tiers(blocks)
     floor = [b for bs, flat, _ in tiers if flat for b in bs]
-    bent, moves = "bowl", _bowl(tiers, floor)
+    ring = _round(floor)
+    bent, moves = "bowl", _bowl(tiers, floor, ring and ring["reach"])
+    mid = moves.pop("c") if moves else ring and ring["c"]
     if not moves:
         bent, moves = "fan", _fan(tiers)
     if moves:
@@ -341,5 +397,25 @@ def shape(layout):
     else:
         bent = None
         _split_overlaps(blocks, pos)
-    stage = _stage(blocks, floor, pos, bent)
+    for i in spare:
+        pos[i] = None
+    if ring:
+        for b, t in ring["turn"].items():
+            for v in b.real.values():
+                us = [b._local(p) for _, p in v]
+                m = (min(u for u, _ in us) + max(u for u, _ in us)) / 2
+                for (i, _), (u, d) in zip(v, us):
+                    r = ring["radius"] + d - b.v0
+                    pos[i] = (mid[0] + r * math.cos(t - (u - m) / r), mid[1] + r * math.sin(t - (u - m) / r))
+        r = ring["radius"] - 14
+        stage = {"x": round(mid[0] - r, 1), "y": round(mid[1] - r, 1), "w": round(2 * r, 1), "h": round(2 * r, 1), "kind": "round"}
+    else:
+        if spare:                                       # used seats sit in the middle of their block
+            for b in floor:
+                us = [b._local(p)[0] for v in b.real.values() for _, p in v]
+                d = b.u0 - (min(us) + max(us)) / 2 if us else 0
+                for i in b.idx:
+                    if pos[i]:
+                        pos[i] = (pos[i][0] - b.face[1] * d, pos[i][1] + b.face[0] * d)
+        stage = _stage(blocks, floor, pos, bent)
     return [p and (round(p[0], 1), round(p[1], 1)) for p in pos], stage, bent

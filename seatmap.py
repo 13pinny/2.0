@@ -12,6 +12,8 @@ One state letter per seat, stored as one string in layout order:
     S  sold
     H  not released (exists, never offered to the public so far)
     P  pulled: was on sale, then taken off by the organiser
+    X  not a seat at this show (TM only): a parked spot in the hall's template,
+       see tm_spare. Never counted and never drawn
     U  unknown (Kupat only): not for sale when tracking began, so either sold
        or never released; the site doesn't say which
 
@@ -264,12 +266,53 @@ def tm_snapshot(ev, pf):
            (_tm_json(f"getAllSelectableSeats/{tm.CHANNEL}/{ev}/{pf}") or [])}
     rows = _tm_json(f"getAllBlockSeats/{ev}/{pf}") or []
     on_sale = status in tm._ON_SALE_STATUSES
-    seats = {}
+    seats, parked = {}, set()
     for s in rows:
         k = (s.get("b"), str(s.get("r")), s.get("id"))
+        if s.get("f") == PARKED:
+            parked.add("|".join(map(str, k)))
         seats["|".join(map(str, k))] = tm_seat_state(
             s.get("s"), k in sel, k[0] in priced, on_sale)
-    return seats, {"status": status}
+    return seats, {"status": status, "parked": parked}
+
+
+PARKED = 14
+
+
+def tm_spare(ev, pf, parked):
+    """Keys among `parked` that are no seat at this show.
+
+    Menorah's floor is loaded as full rectangles (MMM37 VIP B: 14 rows of 30) and
+    the spots a show's stage plan doesn't use are parked under allocation 14 with
+    price level 0. Some shows leave them AVAILABLE, others mark them ISSUED,
+    which read as 1,290 tickets sold at MMM39 that never existed. Allocation 14
+    WITH a price level is a real held seat (MSH08's ORCC), and a block with no
+    priced seat at all is a stand that is closed, not a template (MSH08's BL31)."""
+    out = set()
+
+    def one(b):
+        found, priced = set(), False
+
+        def walk(node):
+            nonlocal priced
+            if not (isinstance(node, list) and len(node) > 1 and isinstance(node[1], dict)):
+                return
+            d = node[1].get("data") or {}
+            if d.get("seat") is not None:
+                priced = priced or bool(d.get("priceLevel"))
+                if d.get("function") == PARKED and d.get("priceLevel") == 0:
+                    found.add(f"{d.get('block')}|{d.get('row')}|{d['seat']}")
+            for c in node[1].get("children") or []:
+                walk(c)
+
+        data = _tm_json(f"getBlockJson/{ev}/{pf}/{b}")
+        walk(json.loads(data) if isinstance(data, str) else data)
+        return found if priced else set()
+
+    with cf.ThreadPoolExecutor(4) as ex:
+        for s in ex.map(one, sorted({k.split("|", 1)[0] for k in parked})):
+            out |= s
+    return out
 
 
 def _tm_points(data):
@@ -487,6 +530,12 @@ def step_tm(prev, raw, pend, now, ctx, near):
     for i, (p, r) in enumerate(zip(prev, raw)):
         if r is None:
             continue
+        if r == "X" or p == "X":                        # a template spot, or one put to use
+            pend.pop(str(i), None)
+            if r in "XH":
+                new[i] = r
+                continue
+            p = "H"
         if r == "H" and p in "AC":
             since = pend.setdefault(str(i), now.timestamp())
             if now.timestamp() - since < PULL_CONFIRM_SECONDS:
@@ -610,8 +659,19 @@ def _check_tm(row, now):
             meta["slow_at"] = now.timestamp()
         except Exception as e:
             print(f"[seatmap] {row['id']} labels: {type(e).__name__}: {e}")
+    if fresh or "spare" not in meta or now.timestamp() - slow > 300:
+        try:
+            spare = tm_spare(ev, pf, extra["parked"])
+            meta["spare"] = [i for i, k in enumerate(keys) if k in spare]
+        except Exception as e:
+            if "spare" not in meta:                     # would count template spots as seats
+                raise SeatmapError(f"seat template: {e}") from e
+            print(f"[seatmap] {row['id']} template: {type(e).__name__}: {e}")
     meta["status"] = extra["status"]
     raw = [seats[k][0] if k in seats else None for k in keys]
+    for i in meta["spare"]:
+        if keys[i] in extra["parked"]:
+            raw[i] = "X"
     tags = [seats[k][1] if k in seats else "" for k in keys]
     prev = row["state"] or ""
     opened = extra["status"] in tm._ON_SALE_STATUSES
@@ -769,16 +829,17 @@ _shape_cache = {}
 
 def _shaped(row):
     """(layout rows for the page, stage, bent). Display only: see seatmap_shape."""
-    layout = row["layout"]
+    layout, spare = row["layout"], {i for i, c in enumerate(row["state"] or "") if c == "X"}
     if row["source"] != "tm" or not layout:
         return [s[:5] for s in layout], None, None
     hit = _shape_cache.get(row["id"])
-    if not hit or hit[0] != len(layout):
+    if not hit or hit[0] != (len(layout), spare):
         try:
-            hit = (len(layout), *seatmap_shape.shape(layout))
+            hit = ((len(layout), spare), *seatmap_shape.shape(layout, spare))
         except Exception as e:                      # the plain map beats no map
             print(f"[seatmap] {row['id']} shape: {type(e).__name__}: {e}")
-            hit = (len(layout), [(s[3], s[4]) if s[3] is not None else None for s in layout], None, None)
+            hit = ((len(layout), spare), [(s[3], s[4]) if s[3] is not None and i not in spare else None
+                                          for i, s in enumerate(layout)], None, None)
         _shape_cache[row["id"]] = hit
     _n, pos, stage, bent = hit
     return [[*s[:3], *(p or (None, None))] for s, p in zip(layout, pos)], stage, bent
@@ -810,7 +871,7 @@ def updates(mid, since):
     row = db.seatmap_get(mid)
     if not row:
         return None
-    return {**summary(row), "seats_n": len(row["layout"]), "state": row["state"] or "",
+    return {**summary(row), "seats_n": len(row["layout"]) - (row["state"] or "").count("X"), "state": row["state"] or "",
             "changes": db.seatmap_changes(mid, since), "sold": windows(mid),
             "standing": row["meta"].get("standing") or [], "avail": row["meta"].get("avail"),
             "series": db.seatmap_counts(mid)}

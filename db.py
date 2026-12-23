@@ -5779,6 +5779,20 @@ def seatmap_store(row, layout, state, changes, pend, tags, meta, counts, now_iso
         base = row["baseline"] or ""
         fill = "U" if "U" in base else "H"
         sets["baseline"] = base + fill * (len(state) - len(base))
+    # Spots found not to be seats at this show (seatmap.tm_spare): take them out
+    # of the whole history, or the replay and charts would show them "selling".
+    old, gone = row["state"] or "", {}
+    for i, c in enumerate(state):
+        if c == "X" and i < len(old) and old[i] != "X":
+            gone[i] = old[i]
+    used = [i for i, c in enumerate(old) if c == "X" and state[i] != "X"]  # put on the plan later
+    if gone or used:
+        base = list(sets.get("baseline") or row["baseline"] or "")
+        for i in gone:
+            base[i] = "X"
+        for i in used:
+            base[i] = "H"
+        sets["baseline"] = "".join(base)
     if opened and was_open is False:
         sets["sale_opened_at"] = now_iso
     if len(layout) != len(row["layout"]):
@@ -5790,6 +5804,29 @@ def seatmap_store(row, layout, state, changes, pend, tags, meta, counts, now_iso
                            (*sets.values(), mid))
         if not cur.rowcount:
             return  # removed while it was being read
+        if gone:
+            was = {i: (row["baseline"] or old)[i] for i in gone}
+            log = []                                    # (at, seat, new state) of those spots
+            for c in conn.execute("SELECT id, at, dest, seats_json FROM seatmap_changes "
+                                  "WHERE map_id = ? ORDER BY id", (mid,)).fetchall():
+                had = json.loads(c["seats_json"])
+                kept = [i for i in had if i not in gone]
+                log += [(c["at"], i, c["dest"]) for i in had if i in gone]
+                if not kept:
+                    conn.execute("DELETE FROM seatmap_changes WHERE id = ?", (c["id"],))
+                elif len(kept) != len(had):
+                    conn.execute("UPDATE seatmap_changes SET seats_json = ?, n = ? WHERE id = ?",
+                                 (json.dumps(kept), len(kept), c["id"]))
+            for c in conn.execute("SELECT at, counts_json FROM seatmap_counts WHERE map_id = ? ORDER BY at",
+                                  (mid,)).fetchall():
+                while log and log[0][0] <= c["at"]:
+                    _, i, st = log.pop(0)
+                    was[i] = st
+                n = json.loads(c["counts_json"])
+                for st in was.values():
+                    n[st] = max(0, n.get(st, 0) - 1)
+                conn.execute("UPDATE seatmap_counts SET counts_json = ? WHERE map_id = ? AND at = ?",
+                             (json.dumps(n), mid, c["at"]))
         conn.executemany(
             """INSERT INTO seatmap_changes (map_id, at, kind, frm, dest, n, seats_json)
                VALUES (?, ?, ?, ?, ?, ?, ?)""",
