@@ -610,7 +610,7 @@ function secTable() {
   const cols = [["name", "Section"], ...(unk ? [] : [["rel", "Released"]]), ["not", unk ? "Unknown" : "Not released"], ["sold", "Sold"], ...(shown.includes("I") ? [["iss", "Issued"]] : []), ["sale", "On sale"]];
   const head = cols.map(([k, n]) => { const on = sortBy.k === k; return `<th ${on ? `aria-sort="${sortBy.up ? "ascending" : "descending"}"` : ""}><button data-sort="${k}" title="Sort by ${n.toLowerCase()}">${n} <span>${on && sortBy.up ? "▲" : "▼"}</span></button></th>`; }).join("");
   $("secs").innerHTML = (fast.length && !q ? `<div class="muted">Selling fastest, last 24 hours</div><div class="filters">${fast.map(([c, n]) => `<button class="chip" data-c="${esc(c)}"><bdi>${esc(secName(c))}</bdi> · ${num(n)}</button>`).join("")}</div>` : "") +
-    (rows.length ? `<table><thead><tr>${head}</tr></thead><tbody>${rows.map(r => `<tr>${cols.map(([k]) => k === "name" ? `<td><button data-c="${esc(r.c)}" dir="auto">${esc(secName(r.c))}</button><br><span class="muted">${num(r.t)} seats</span></td>` : `<td>${num(val[k](r))}</td>`).join("")}</tr>`).join("")}</tbody></table>` : `<p class="muted">No section matches.</p>`);
+    (rows.length ? `<table><thead><tr>${head}</tr></thead><tbody>${rows.map(r => `<tr>${cols.map(([k]) => k === "name" ? `<td><button data-c="${esc(r.c)}" dir="auto">${esc(secName(r.c))}</button><br><span class="muted" style="white-space:nowrap">${num(r.t)} seats</span></td>` : `<td>${num(val[k](r))}</td>`).join("")}</tr>`).join("")}</tbody></table>` : `<p class="muted">No section matches.</p>`);
 }
 function standing() {
   const tm = D.source === "tm";
@@ -639,7 +639,7 @@ function notes() {
   $("notes").innerHTML = (D.source === "tm" ? [
     `Ticketmaster publishes the status of every seat, so sold, in a cart and held are read directly, about every ${every.tm || 10} seconds.`,
     "“Not released” means unsold but not offered to the public: a section that isn't open yet, a held allocation, or box office seats.",
-    "“Sold” means Ticketmaster marks the seat booked, which is what a website order becomes. “Ticket issued” is its other mark for a taken seat. Almost none of those were on sale first when we watched it happen, so they are most likely handed out by the organiser: invitations, sponsors, season seats. Ticketmaster doesn't say who got them, so they are not counted as sold or as released.",
+    "“Sold” means Ticketmaster marks the seat booked, which is what a website order becomes. “Ticket issued” is its other mark for a taken seat. Almost none of those were on sale first when we watched it happen, and they often fill whole sections, so they look like blocks the organiser moved out in bulk, for example to groups, sponsors or other sellers. Ticketmaster doesn't say who got them or whether they were paid for, so they are not counted as sold or as released.",
     `“Bulk move to sold” is ${r.bulk} or more neighbouring seats going from on sale to sold in one read without being in a cart. That's the organiser, not a buyer.`,
     "Seat numbers with # are Ticketmaster's internal ids. It doesn't publish the number printed on the ticket.",
     (D.bent ? "Ticketmaster lists sections as straight blocks. The curve is worked out from how much each section widens toward the back, so it is close to the real room but not exact." : "Sections are drawn where Ticketmaster's seat data puts them.")
