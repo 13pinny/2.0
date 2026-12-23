@@ -8599,6 +8599,18 @@ def api_seatmap_add():
     return jsonify({"added": ids})
 
 
+@app.route("/api/seatmap/left")
+def api_seatmap_left():
+    """Kupat tickets-left history (market sweep, ~hourly, kept for good).
+    ?q= finds dates; ?id=<event>/<perf> returns one date with its series."""
+    from flask import request
+    key = (request.args.get("id") or "").split("/")
+    if len(key) == 2:
+        show = (db.kupat_left_shows(key=key) or [None])[0]
+        return jsonify({"show": show, "series": db.kupat_left_series(*key)})
+    return jsonify({"shows": db.kupat_left_shows(request.args.get("q") or "")})
+
+
 @app.route("/api/seatmap/auto", methods=["POST"])
 def api_seatmap_auto():
     """Body {on}: whether new Kupat shows are added on their own."""

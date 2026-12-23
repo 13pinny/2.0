@@ -1381,6 +1381,16 @@ CREATE TABLE IF NOT EXISTS seatmap_changes (
 );
 CREATE INDEX IF NOT EXISTS idx_seatmap_changes ON seatmap_changes(map_id, id);
 CREATE INDEX IF NOT EXISTS idx_seatmap_changes_at ON seatmap_changes(map_id, at);
+-- Kupat tickets left per date, kept for good. sales_snapshot_prune moves the
+-- readings here when they age out of tickchak_sales_snapshots, but only the
+-- ones that changed: the count stood still until the next row.
+CREATE TABLE IF NOT EXISTS kupat_left_history (
+    event_code TEXT NOT NULL,
+    perf_code TEXT NOT NULL,
+    at TEXT NOT NULL,
+    available INTEGER NOT NULL,
+    PRIMARY KEY (event_code, perf_code, at)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS seatmap_counts (
     map_id TEXT NOT NULL,
     at TEXT NOT NULL,
@@ -4953,11 +4963,64 @@ def sales_snapshot_series_bulk(since_iso):
 
 
 def sales_snapshot_prune(cutoff_iso):
-    """Drop snapshots older than cutoff_iso (we only need ~7 days of history)."""
+    """Drop snapshots older than cutoff_iso (we only need ~7 days of history).
+    Kupat's changes are first copied to kupat_left_history, in the same
+    transaction, so a reading is never in neither table."""
     with connect() as conn:
+        conn.execute(
+            """INSERT OR IGNORE INTO kupat_left_history (event_code, perf_code, at, available)
+               SELECT event_code, perf_code, captured_at, available FROM (
+                   SELECT s.*, COALESCE(
+                       LAG(available) OVER (PARTITION BY event_code, perf_code ORDER BY captured_at, id),
+                       (SELECT h.available FROM kupat_left_history h
+                        WHERE h.event_code = s.event_code AND h.perf_code = s.perf_code
+                          AND h.at < s.captured_at ORDER BY h.at DESC LIMIT 1)) AS prev
+                   FROM tickchak_sales_snapshots s
+                   WHERE source = 'kupat' AND captured_at < ? AND available IS NOT NULL
+                     AND perf_code IS NOT NULL)
+               WHERE prev IS NULL OR prev != available""", (cutoff_iso,))
         conn.execute(
             "DELETE FROM tickchak_sales_snapshots WHERE captured_at < ?", (cutoff_iso,),
         )
+
+
+def kupat_left_series(event_code, perf_code):
+    """[[at, tickets left], ...] for one Kupat date: every change, plus the
+    latest reading so the line runs to when it was last looked at."""
+    key = (str(event_code), str(perf_code))
+    with connect() as conn:
+        rows = conn.execute(
+            """SELECT at, available FROM kupat_left_history WHERE event_code = ? AND perf_code = ?
+               UNION SELECT captured_at, available FROM tickchak_sales_snapshots
+               WHERE source = 'kupat' AND event_code = ? AND perf_code = ? AND available IS NOT NULL
+               ORDER BY 1""", (*key, *key)).fetchall()
+    out = [[r["at"], r["available"]] for i, r in enumerate(rows)
+           if not i or r["available"] != rows[i - 1]["available"]]
+    if rows and out[-1][0] != rows[-1]["at"]:
+        out.append([rows[-1]["at"], rows[-1]["available"]])
+    return out
+
+
+def kupat_left_shows(q="", limit=40, key=None):
+    """Kupat dates that have a tickets-left history, upcoming ones first."""
+    words = [w for w in (q or "").split() if w][:6]
+    where = "".join(" AND (name || ' ' || COALESCE(venue, '') || ' ' || COALESCE(date_text, '')) LIKE ? ESCAPE '!'"
+                    for _ in words)
+    args = ["%" + w.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%" for w in words]
+    if key:
+        where, args = where + " AND event_code = ? AND perf_code = ?", args + list(key)
+    with connect() as conn:
+        rows = conn.execute(
+            f"""SELECT event_code, perf_code, name, venue, date_text, available, status, url,
+                       COALESCE(first_date_ms, 0) < CAST(strftime('%s', 'now') AS INTEGER) * 1000 AS past
+                FROM market_events m WHERE source = 'kupat'{where}
+                  AND (EXISTS (SELECT 1 FROM tickchak_sales_snapshots s WHERE s.source = 'kupat'
+                               AND s.event_code = m.event_code AND s.perf_code = m.perf_code)
+                    OR EXISTS (SELECT 1 FROM kupat_left_history h
+                               WHERE h.event_code = m.event_code AND h.perf_code = m.perf_code))
+                ORDER BY past, CASE WHEN past THEN -first_date_ms ELSE first_date_ms END
+                LIMIT ?""", (*args, limit)).fetchall()
+    return [dict(r) for r in rows]
 
 
 # ---------------- Kupat credits ---------------------------------------------
