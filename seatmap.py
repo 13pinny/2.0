@@ -12,8 +12,8 @@ One state letter per seat, stored as one string in layout order:
     S  sold
     H  not released (exists, never offered to the public so far)
     P  pulled: was on sale, then taken off by the organiser
-    X  not a seat at this show (TM only): a parked spot in the hall's template,
-       see tm_spare. Never counted and never drawn
+    X  not a seat at this show: a parked spot in the hall's template (TM, see
+       tm_spare) or one from another hall's plan. Never counted, never drawn
     U  unknown (Kupat only): not for sale when tracking began, so either sold
        or never released; the site doesn't say which
 
@@ -70,6 +70,7 @@ import re
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -525,9 +526,9 @@ def kupat_layout(plan):
 
 
 def kupat_live(rows, sections):
-    """Split seats-status rows into {seat key: ticket group} and standing
-    counts. Standing sections only ever show a small buy window."""
-    live, standing = {}, defaultdict(int)
+    """Split seats-status rows into {seat key: ticket group} and {standing
+    area: [spot numbers]}. A standing area only ever shows a small buy window."""
+    live, standing = {}, defaultdict(list)
     for s in rows:
         if not isinstance(s, list) or len(s) < 7 or s[6] != 1:
             continue
@@ -535,22 +536,75 @@ def kupat_live(rows, sections):
         if (sections.get(code) or {}).get("seated"):
             live[f"{code}|{s[2]},{s[3]}"] = s[5]
         else:
-            standing[code] += 1
+            if s[3]:                    # has a row: the plan is missing this seat
+                raise SeatmapError("Kupat listed numbered seats in a section without a seat plan")
+            standing[code].append(s[2])
     return live, dict(standing)
 
 
+def kupat_floor(standing, seated, avail, names, before=()):
+    """What the standing areas say about spots taken and tickets left.
+
+    Spots are numbered from 0 and Kupat normally offers the lowest free ones, in
+    order, so everything below the window is taken: sold, in a cart or held
+    back, it doesn't say which. Some small areas come in no order (1985/55047:
+    two areas of 20, all free, one showing 8-19); those say nothing: gone None. Tickets left is the show's total minus the
+    seats on sale, shared by all standing areas. An area showing fewer than a
+    full window shows all it has, and so does every area when the windows add
+    up to the total. Checked 2026-12-27: that difference was 0 on 20+ seated
+    shows, and taken + left was the same on every date of one standing show.
+
+    Returns None when the read can't be trusted: tickets are left over but no
+    area is listed."""
+    rest = None if avail is None else avail - seated
+    shown = sum(map(len, standing.values()))
+    if not shown and rest and before:
+        return None
+    out = []
+    for c in sorted(set(standing) | {b["block"] for b in before}, key=lambda c: (len(c), c)):
+        spots = [int(x) for x in standing.get(c) or ()]
+        n = len(spots)
+        whole = n < kupat.STANDING_WINDOW or rest == shown
+        most = n if whole else None if rest is None else max(n, rest - (shown - n))
+        gone = None
+        if spots and whole:                         # everything free is listed
+            gone = max(spots) + 1 - n
+        elif spots and spots == list(range(spots[0], spots[0] + n)):
+            gone = spots[0]
+        name = names.get(c) or next((b["name"] for b in before if b["block"] == c), c)
+        out.append({"block": c, "name": name, "left": n, "most": most, "gone": gone, "window": not whole})
+    return out
+
+
 def kupat_capture(session, fid, pid):
+    """(seats on sale, presentation, seat plan) from one page load. The page
+    opens on the show's default date and only then moves to ours, so for a
+    show that tours the first plan it loads can be another hall's."""
+    plans = []
+
+    def is_plan(u):
+        if "/seats/seatplan" not in u:
+            return False
+        plans.append(u)
+        return True
+
     got = session.capture(
         kupat.perf_url(fid, pid),
         {"seats": lambda u: "/seats-status" in u and f"presentationId={pid}" in u,
          "presentation": lambda u: f"/presentations/feature/{fid}/{pid}" in u,
-         "seatplan": lambda u: "/seats/seatplan" in u},
+         "seatplan": is_plan},
         select_pid=pid)
     miss = [k for k in ("seats", "presentation", "seatplan") if k not in got]
     if miss:
         raise SeatmapError(f"Kupat page didn't load its {', '.join(miss)}")
-    return ((got["seats"] or {}).get("seats") or [],
-            (got["presentation"] or {}).get("presentation") or {}, got["seatplan"] or {})
+    pres, plan = (got["presentation"] or {}).get("presentation") or {}, got["seatplan"] or {}
+    want = (str(pres.get("seatplanId")), str(pres.get("venueId")))
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(plans[0]).query)
+    if "None" not in want and (q.get("seatplanId", [""])[0], q.get("venueId", [""])[0]) != want:
+        plan = session.api_get("/api/seats/seatplan?seatplanId=%s&venueId=%s" % want)
+        if not (plan or {}).get("sections"):
+            raise SeatmapError("Kupat's page loaded another hall's seat plan")
+    return (got["seats"] or {}).get("seats") or [], pres, plan
 
 
 # --- transitions ---------------------------------------------------------
@@ -783,7 +837,16 @@ def _check_kupat(row, now, session):
                 "name": lv.get("name"), "price": lv.get("minPrice") or lv.get("maxPrice")}
     old = row["layout"]
     keys = {f"{s[0]}|{s[5]}": i for i, s in enumerate(old)}
-    layout = old + [s for s in fresh_layout if f"{s[0]}|{s[5]}" not in keys]
+    plan_now = {f"{s[0]}|{s[5]}": s for s in fresh_layout}
+    if old and not plan_now:
+        raise SeatmapError("Kupat's seat plan came back empty")
+    # Stored seats this hall doesn't have came from another hall's plan (before
+    # kupat_capture checked): X takes them out of the map and its history.
+    stray = {i for k, i in keys.items() if k not in plan_now}
+    layout = [s if i in stray else plan_now[f"{s[0]}|{s[5]}"] for i, s in enumerate(old)]
+    if layout != old:
+        _near_cache.pop(row["id"], None)
+    layout += [s for k, s in plan_now.items() if k not in keys]
     keys = {f"{s[0]}|{s[5]}": i for i, s in enumerate(layout)}
     lost = [k for k in live if k not in keys]
     if lost and len(lost) > len(live) * 0.02:
@@ -800,9 +863,13 @@ def _check_kupat(row, now, session):
             "blocks": {c: {"name": s["name"]} for c, s in sections.items()},
             "status": "soldout" if pres.get("soldout") else ("not_yet" if unopened else "onsale"),
             "avail": avail, "sale_start": _iso(start) if start else None,
-            "standing": [{"block": c, "name": sections[c]["name"] if c in sections else c,
-                          "left": n, "window": n >= kupat.STANDING_WINDOW}
-                         for c, n in sorted(standing.items())]}
+            "floor_left": None if avail is None else max(0, avail - len(live))}
+    # A read we can't trust keeps the last good one, count and all.
+    before = row["meta"].get("standing") or []
+    floor = kupat_floor(standing, len(live), avail, {c: s["name"] for c, s in sections.items()}, before)
+    meta["standing"] = before if floor is None else floor
+    if floor is None:
+        meta["floor_left"] = row["meta"].get("floor_left")
     tags = [str(live.get(f"{s[0]}|{s[5]}", s[6]) or "") for s in layout]
     if not row["baseline_at"]:
         # Nothing on sale and the sale hasn't opened: every seat is known to be
@@ -810,7 +877,9 @@ def _check_kupat(row, now, session):
         rest = "H" if unopened and not on else "U"
         meta["from_start"] = rest == "H"
         return layout, "".join("A" if i in on else rest for i in range(len(layout))), [], {}, tags, meta, not unopened
-    prev = prev + ("H" if meta.get("from_start") else "U") * (len(layout) - len(prev))
+    rest = "H" if meta.get("from_start") else "U"
+    prev = "".join("X" if i in stray else rest if c == "X" else c for i, c in enumerate(prev))
+    prev += rest * (len(layout) - len(prev))
     pend = row["pend"]
     state, changes = step_kupat(prev, on, pend, now, _context(row, now), _near(row["id"], layout))
     return layout, state, changes, pend, tags, meta, not unopened
@@ -832,7 +901,8 @@ def check(row, session=None):
     # Part of S, not a state of its own: see "Ticket issued" in CLAUDE.md.
     counts["I"] = sum(s == "S" and t in _TM_ISSUED for s, t in zip(state, tags))
     db.seatmap_store(row, layout, state, changes, pend, tags, meta, counts, _iso(now),
-                     opened=opened, counts_min_seconds=COUNTS_MIN_SECONDS)
+                     opened=opened, counts_min_seconds=COUNTS_MIN_SECONDS,
+                     floor=[f for f in meta.get("standing") or [] if "most" in f])
     return len(changes)
 
 
@@ -963,6 +1033,7 @@ def detail(mid):
                baseline=row["baseline"] or "", tag_names=names, tags=[pos[t] for t in tags],
                blocks=m.get("blocks") or {}, prices=m.get("prices") or {},
                standing=m.get("standing") or [], avail=m.get("avail"),
+               floor_left=m.get("floor_left"), floor=db.seatmap_floor(mid),
                sale_start=m.get("sale_start"), from_start=m.get("from_start"),
                changes=db.seatmap_changes(mid), series=db.seatmap_counts(mid), sold=windows(mid),
                rules={"bulk": BULK_SEATS, "cart_minutes": CART_MINUTES})
@@ -984,6 +1055,7 @@ def updates(mid, since):
     return {**summary(row), **extra, "seats_n": len(row["layout"]) - (row["state"] or "").count("X"), "state": row["state"] or "",
             "changes": changes, "sold": windows(mid),
             "standing": row["meta"].get("standing") or [], "avail": row["meta"].get("avail"),
+            "floor_left": row["meta"].get("floor_left"), "floor": db.seatmap_floor(mid),
             "series": db.seatmap_counts(mid)}
 
 
