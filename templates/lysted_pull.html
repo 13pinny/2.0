@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+{% include "_pwa.html" %}
+<title>Kartis — Lysted Pull</title>
+<style>
+  :root { --bg:#f7f8fa; --bg-2:#fff; --bg-3:#eef1f5; --line:#e3e7ec; --text:#24292f; --muted:#6e7681; --accent:#0969da; --green:#1a7f37; --red:#d1242f; }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI Variable Text", "Segoe UI", -apple-system, system-ui, Roboto, sans-serif; margin: 0; background: var(--bg); color: var(--text); }
+  header { padding: 16px 24px; border-bottom: 1px solid var(--line); }
+  header h1 { margin: 0; font-size: 14px; letter-spacing: 3px; font-weight: 700; text-transform: uppercase; }
+  main { padding: 22px 24px 60px; max-width: 780px; }
+  h2 { font-size: 13px; letter-spacing: 2px; text-transform: uppercase; margin: 28px 0 10px; }
+  h2:first-child { margin-top: 0; }
+  p, ol { font-size: 13px; line-height: 1.7; color: var(--muted); }
+  ol { padding-left: 22px; }
+  p b, li b { color: var(--text); }
+  code { background: var(--bg-3); padding: 1px 5px; border-radius: 4px; }
+  .btn { display: inline-block; background: var(--accent); color: #fff; text-decoration: none; padding: 9px 18px; font-size: 13px; font-weight: 600; border-radius: 6px; }
+  .card { background: var(--bg-2); border: 1px solid var(--line); border-radius: 8px; padding: 16px 20px; }
+  table { border-collapse: collapse; font-size: 13px; width: 100%; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  tr:last-child td { border-bottom: 0; }
+  th { color: var(--muted); font-weight: 500; }
+  .bad { color: var(--red); } .ok { color: var(--green); }
+</style>
+</head>
+<body>
+{% include "_sidebar.html" %}
+<header><h1>Lysted Pull</h1></header>
+<main id="lysted-pull-page">
+  <h2>Last pull</h2>
+  <div class="card">
+  {% if last %}
+    <p style="margin-top:0"><b id="when" data-at="{{ last.at }}">{{ last.at }}</b></p>
+    <table>
+      <tr><th></th><th>Read</th><th>New</th><th></th></tr>
+      {% for key, label in [("inventory", "Inventory events"), ("purchases", "Purchases"), ("sales", "Sales")] %}
+      {% set c = last.counts.get(key) %}
+      <tr><td>{{ label }}</td>
+        <td>{{ c.saved if c else "—" }}</td><td>{{ c.new if c else "—" }}</td>
+        <td>{% if last.errors.get(key) %}<span class="bad">{{ last.errors[key] }}</span>{% elif c %}<span class="ok">ok</span>{% endif %}
+          {% if c and c.unreadable %}<span class="bad">{{ c.unreadable }} row(s) could not be read</span>{% endif %}</td></tr>
+      {% endfor %}
+    </table>
+  {% else %}
+    <p style="margin:0">Nothing pulled yet.</p>
+  {% endif %}
+  </div>
+
+  <h2>Use it</h2>
+  <p>Click the <b>Kartis Lysted Pull</b> button in Chrome's toolbar, from any page. It opens Lysted in a tab, reads
+    your inventory, purchases and the last 90 days of sales, and ends back here with the result. If Lysted asks you to
+    sign in or prove you're human, do that in the tab and it carries on. Keep the tab in front while it runs.</p>
+
+  <h2>Install it (once per computer)</h2>
+  <p><a class="btn" href="/lysted-pull/extension.zip">Download the extension</a></p>
+  <ol>
+    <li>Unzip it somewhere it can stay.</li>
+    <li>Open <code>chrome://extensions</code> and turn on <b>Developer mode</b> (top right).</li>
+    <li>Click <b>Load unpacked</b> and pick the <code>kartis_lysted</code> folder.</li>
+    <li>Pin it from the puzzle-piece menu so the button stays visible.</li>
+  </ol>
+</main>
+<script>
+  const w = document.getElementById("when");
+  if (w) w.textContent = new Date(w.dataset.at).toLocaleString();
+</script>
+</body>
+</html>

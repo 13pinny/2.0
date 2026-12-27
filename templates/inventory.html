@@ -510,11 +510,16 @@ async function load() {
   const lb = d.last_backup || {};
   const parts = [];
   parts.push(lr.running ? "scraping..." : lr.at ? "last_scrape=" + new Date(lr.at).toLocaleString() : "no_scrape_yet");
+  // Lysted read in the user's own Chrome (the Kartis Lysted Pull extension).
+  const lp = d.lysted_pull;
+  if (lp) parts.push("lysted_pull=" + new Date(lp.at).toLocaleString());
   if (lb.at) parts.push("last_backup=" + new Date(lb.at).toLocaleString());
   // Surface session-expired sources from the last scrape so the user knows
   // they need to re-log-in instead of staring at stale data wondering why.
   // Click the badge → confirm → re-run the scraper.
-  const authErrors = (lr.count && lr.count.auth_errors) || [];
+  // A clean local pull in the last day covers for the box's Lysted login.
+  const lystedCovered = lp && !Object.keys(lp.errors || {}).length && Date.now() - new Date(lp.at) < 24 * 3600 * 1000;
+  const authErrors = ((lr.count && lr.count.auth_errors) || []).filter(s => !(s === "lysted" && lystedCovered));
   let metaHtml = parts.map(p => p.replace(/[&<>]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]))).join(" // ");
   for (const src of authErrors) {
     const safe = String(src).toUpperCase().replace(/[&<>]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));

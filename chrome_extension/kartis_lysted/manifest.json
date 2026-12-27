@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "Kartis Lysted Pull",
+  "version": "1.0.0",
+  "description": "One click: reads your Lysted inventory, purchases and sales in this Chrome and sends them to kartis.homes.",
+  "action": {
+    "default_title": "Pull Lysted into Kartis"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "permissions": ["scripting"],
+  "host_permissions": [
+    "https://lysted.com/*",
+    "https://*.lysted.com/*",
+    "https://kartis.homes/*"
+  ]
+}

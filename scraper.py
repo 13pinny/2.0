@@ -191,13 +191,28 @@ def _extract_row(r, page=None):
         return None
 
     secondary = r.query_selector("td[aria-colindex='1'] div.secondary")
-    event_date = None
+    return _inventory_row({
+        "event_name": event_name,
+        "event_date": _text(secondary, "b") if secondary else None,
+        "secondary": secondary.inner_text().strip() if secondary else None,
+        "counts": _text(r, "td[aria-colindex='2'] div.primary"),
+        "prices": _text(r, "td[aria-colindex='2'] div.secondary"),
+        "stubhub_url": _row_stubhub_url(r, page),
+    })
+
+
+def _inventory_row(parts):
+    """Parse the raw cell texts of one Lysted inventory row. Shared by the
+    scraper and the Chrome extension import (/api/lysted/import), so both
+    produce the same row id."""
+    event_name = (parts.get("event_name") or "").strip()
+    if not event_name:
+        return None
+    event_date = parts.get("event_date")
     event_time = None
     venue = None
-    if secondary:
-        date_el = secondary.query_selector("b")
-        event_date = date_el.inner_text().strip() if date_el else None
-        full = secondary.inner_text().strip()
+    full = parts.get("secondary")
+    if full:
         if event_date:
             full = full.replace(event_date, "", 1)
         # full is now "8:00PM, Moody Center ATX" (whitespace/newlines collapse)
@@ -211,22 +226,14 @@ def _extract_row(r, page=None):
 
     listings_count = None
     tickets_count = None
-    primary = r.query_selector("td[aria-colindex='2'] div.primary")
-    if primary:
-        numbers = re.findall(r"\d+", primary.inner_text())
-        if len(numbers) >= 2:
-            listings_count = int(numbers[0])
-            tickets_count = int(numbers[1])
+    numbers = re.findall(r"\d+", parts.get("counts") or "")
+    if len(numbers) >= 2:
+        listings_count = int(numbers[0])
+        tickets_count = int(numbers[1])
 
-    total_cost = None
-    total_list = None
-    price_sec = r.query_selector("td[aria-colindex='2'] div.secondary")
-    if price_sec:
-        amounts = re.findall(r"\$[\d,]+(?:\.\d+)?", price_sec.inner_text())
-        if len(amounts) >= 1:
-            total_cost = _parse_money(amounts[0])
-        if len(amounts) >= 2:
-            total_list = _parse_money(amounts[1])
+    amounts = re.findall(r"\$[\d,]+(?:\.\d+)?", parts.get("prices") or "")
+    total_cost = _parse_money(amounts[0]) if amounts else None
+    total_list = _parse_money(amounts[1]) if len(amounts) >= 2 else None
 
     return {
         "id": f"{event_name}|{event_date or ''}|{venue or ''}",
@@ -239,7 +246,7 @@ def _extract_row(r, page=None):
         "tickets_count": tickets_count,
         "total_cost": total_cost,
         "total_list": total_list,
-        "stubhub_url": _row_stubhub_url(r, page),
+        "stubhub_url": parts.get("stubhub_url"),
     }
 
 
