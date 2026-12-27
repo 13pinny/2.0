@@ -2792,6 +2792,114 @@ def cvbookmark():
                                       + "/api/cvsales/import")
 
 
+# --- Lysted pull (the Chrome extension) -----------------------------------
+# Cloudflare holds the box's Chrome on Lysted, so chrome_extension/
+# kartis_lysted reads the same data in the user's own Chrome and posts it
+# here. It posts from a kartis.homes tab, so this route stays behind Caddy's
+# basic auth like every other one and needs no token or exemption.
+LYSTED_PULL_KEY = "lysted_local_pull"
+LYSTED_PULL_MAX_ROWS = 10000
+
+
+def _lysted_pull_last():
+    try:
+        return json.loads(db.setting_get(LYSTED_PULL_KEY) or "null")
+    except ValueError:
+        return None
+
+
+@app.route("/lysted-pull")
+def lysted_pull_page():
+    return render_template("lysted_pull.html", last=_lysted_pull_last())
+
+
+@app.route("/lysted-pull/extension.zip")
+def lysted_pull_extension():
+    import zipfile
+    folder = Path(__file__).parent / "chrome_extension" / "kartis_lysted"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for f in sorted(folder.iterdir()):
+            if f.is_file():
+                z.write(f, f"kartis_lysted/{f.name}")
+    buf.seek(0)
+    return send_file(buf, mimetype="application/zip", as_attachment=True,
+                     download_name="kartis_lysted.zip")
+
+
+@app.route("/api/lysted/import", methods=["POST"])
+def api_lysted_import():
+    """Body: {inventory: [raw cell texts], purchases: [[cell, ...]],
+    sales: [raw /api/sales rows], errors: {part: text}}. A part that could
+    not be read is null, and its stored rows are left alone.
+
+    Raw on purpose: the scraper's own parsers run here, so a row lands with
+    the same id whichever side read it.
+    """
+    from flask import request
+    # JSON content type required: it forces a preflight, so another website
+    # can't post here through the browser's cached Kartis login.
+    body = request.get_json(silent=True) if request.is_json else None
+    if not isinstance(body, dict):
+        return jsonify({"error": "expected a JSON body"}), 400
+    parts = {
+        "inventory": (scraper._inventory_row, db.all_inventory, db.upsert_inventory),
+        "purchases": (scraper._parse_purchases_row, db.all_lysted_purchases, db.upsert_lysted_purchases),
+        "sales": (scraper._lysted_sale_from_api, db.all_lysted_sales, db.upsert_lysted_sales),
+    }
+    for key in parts:
+        rows = body.get(key)
+        if rows is not None and not isinstance(rows, list):
+            return jsonify({"error": f"'{key}' must be a list"}), 400
+        if len(rows or []) > LYSTED_PULL_MAX_ROWS:
+            return jsonify({"error": f"too many {key} rows"}), 413
+    if all(body.get(key) is None for key in parts):
+        return jsonify({"error": "nothing to import"}), 400
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    sent_errors = body.get("errors") if isinstance(body.get("errors"), dict) else {}
+    errors = {k: str(sent_errors[k])[:300] for k in parts if sent_errors.get(k)}
+    counts = {}
+    for key, (parse, load, save) in parts.items():
+        rows = body.get(key)
+        if rows is None:
+            continue
+        parsed, unreadable = {}, 0
+        for raw in rows:
+            try:
+                row = parse(raw)
+            except Exception:
+                row = None
+            if row:
+                parsed.setdefault(row["id"], row)
+            else:
+                unreadable += 1
+        if key == "inventory":
+            for row in parsed.values():
+                url = row["stubhub_url"]
+                if not re.match(r"https://([\w-]+\.)*stubhub\.com/", str(url or "")):
+                    row["stubhub_url"] = None
+        before = {r["id"] for r in load()}
+        save(list(parsed.values()), now_iso)
+        counts[key] = {"saved": len(parsed), "new": len(set(parsed) - before),
+                       "unreadable": unreadable}
+    last = {"at": now_iso, "counts": counts, "errors": errors}
+    db.setting_set(LYSTED_PULL_KEY, json.dumps(last), now_iso)
+    print(f"[kartis] lysted pull from Chrome: {counts} errors={errors}")
+    # Same follow-up as a server scrape. If one is running, its own last
+    # step does this.
+    if _run_lock.acquire(blocking=False):
+        try:
+            matcher.run_pending_match()
+            matcher.run_match_pass()
+            _dice_autolink_safe()
+        except Exception:
+            traceback.print_exc()
+        finally:
+            _run_lock.release()
+    return jsonify(last)
+
+
 @app.route("/cvfees")
 def cvfees_page():
     return render_template("cvfees.html")
@@ -2976,7 +3084,8 @@ def api_inventory_all():
         "jerujam_skipped_dedupe": skipped,
         "auto_matched": len(db.all_matches()),
     }
-    return jsonify({"rows": rows, "totals": totals, "last_run": _last_run, "last_backup": _last_backup})
+    return jsonify({"rows": rows, "totals": totals, "last_run": _last_run, "last_backup": _last_backup,
+                    "lysted_pull": _lysted_pull_last()})
 
 
 @app.route("/api/events/suggest")
