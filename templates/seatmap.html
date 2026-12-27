@@ -298,9 +298,9 @@ async function refresh() {
     const j = await api(`/api/seatmap/map?id=${encodeURIComponent(id)}&since=${last}`);
     if (seq !== loadSeq) return;
     if (j.seats_n !== D.layout.length - (D.state.match(/X/g) || []).length || (!D.baseline_at && j.baseline_at)) return open(id);
-    const add = j.changes; delete j.changes; Object.assign(D, j); D.changes.push(...add);
+    const add = j.changes, stand = JSON.stringify(j.standing) !== JSON.stringify(D.standing); delete j.changes; Object.assign(D, j); D.changes.push(...add);
     if (at === null) shown = dress(D.state);
-    head(); tiles(); if (add.length) { keys(); side(); charts(); draw(); card(); }
+    head(); tiles(); if (add.length) { keys(); side(); charts(); draw(); card(); } else if (stand) side();
     loadList();
   } catch (e) { $("fresh").textContent = "Can't reach the server"; $("fresh").className = "err"; }
   if (seq === loadSeq) schedule();
@@ -326,6 +326,8 @@ function tiles() {
   if (c.I) h += t("Ticket issued", num(c.I), pct(c.I, n) + " of the venue");
   if (c.P) h += t("Pulled back", num(c.P), "were on sale");
   h += t("Sold, last hour", num(soldSince(1)), num(soldSince(24)) + " in 24h · " + num(soldSince(168)) + " in 7d");
+  const fl = D.source === "kupat" && at === null ? D.standing.filter(g => g.gone != null) : [];
+  if (fl.length) h += t("Standing spots gone", num(fl.reduce((a, g) => a + g.gone, 0)), D.floor_left != null ? num(D.floor_left) + " left" : "sold, in carts or held");
   $("tiles").innerHTML = h;
 }
 
@@ -647,7 +649,22 @@ function secTable() {
 }
 function standing() {
   const tm = D.source === "tm";
-  $("side").innerHTML = `<table><thead><tr><th>Area</th><th>Left</th>${tm ? "<th>Capacity</th>" : ""}</tr></thead><tbody>${D.standing.map(g => `<tr><td dir="auto">${esc(g.name)}</td><td>${num(g.left)}${g.window ? "+" : ""}</td>${tm ? `<td>${num(g.total)}</td>` : ""}</tr>`).join("")}</tbody></table><p class="muted">${tm ? "Boxes and standing areas have no numbered seats. “Left” is unsold, which doesn't mean it's on public sale." : "Kupat shows at most 10 tickets at a time for a standing area, so 10+ can mean any number."}${D.avail != null && !tm ? ` Kupat says ${num(D.avail)} tickets are left in total.` : ""}</p>`;
+  if (tm) { $("side").innerHTML = `<table><thead><tr><th>Area</th><th>Left</th><th>Capacity</th></tr></thead><tbody>${D.standing.map(g => `<tr><td dir="auto">${esc(g.name)}</td><td>${num(g.left)}</td><td>${num(g.total)}</td></tr>`).join("")}</tbody></table><p class="muted">Boxes and standing areas have no numbered seats. “Left” is unsold, which doesn't mean it's on public sale.</p>`; return; }
+  const left = g => !g.window ? g.left ? num(g.left) : "none" : g.most == null ? num(g.left) + "+" : g.most === g.left ? num(g.left) : `${num(g.left)} to ${num(g.most)}`;
+  const day = g => { const s = ((D.floor || {})[g.block] || []).filter(p => p[1] !== null), t = Date.now() - 864e5; if (g.gone == null || !s.length) return ""; const from = s.filter(p => +new Date(p[0]) <= t).pop() || s[0], n = g.gone - from[1]; return `<br><span class="muted">${n > 0 ? "+" : ""}${num(n)} ${+new Date(from[0]) <= t ? "in 24h" : "since added"}</span>`; };
+  $("side").innerHTML = `<table><thead><tr><th>Area</th><th>Gone</th><th>Left</th></tr></thead><tbody>${D.standing.map(g => `<tr><td dir="auto">${esc(g.name)}</td><td>${g.gone == null ? "?" : num(g.gone)}${day(g)}</td><td>${left(g)}</td></tr>`).join("")}</tbody></table>${D.floor_left != null && D.standing.length > 1 ? `<p><b>${num(D.floor_left)}</b> tickets left in these areas together.</p>` : ""}<div id="floors"></div><p class="muted">Kupat numbers standing spots and offers the lowest free ones, so the spots below those are gone: sold, in a cart or held back. It doesn't say which.${D.standing.some(g => g.left && g.gone == null) ? " “?” means this area's spots aren't listed in order, so that can't be told." : ""}${D.standing.some(g => g.window && g.most !== g.left) ? " It shows only a few tickets per area, so what's left is worked out from the show's total and can't always be split between areas." : ""}${D.standing.some(g => !g.left) ? " “None” means sold out or taken off sale." : ""}</p>`;
+  for (const g of D.standing) floorChart(g);
+}
+function floorChart(g) {
+  const S = ((D.floor || {})[g.block] || []).filter(p => p[1] !== null).map(p => ({t: +new Date(p[0]), v: p[1]})); if (S.length < 2) return;
+  if (g.gone != null && D.last_ok_at) S.push({t: +new Date(D.last_ok_at), v: g.gone});
+  const el = document.createElement("div"), v = S.map(s => s.v), a = S[0].t, b = Math.max(S[S.length - 1].t, a + 1); let lo = Math.min(...v), hi = Math.max(...v); if (hi === lo) hi++;
+  const X = t => 4 + (t - a) / (b - a) * 392, Y = q => 88 - (q - lo) / (hi - lo) * 80; let d = `M${X(a)} ${Y(v[0])}`; for (let i = 1; i < S.length; i++) d += `H${X(S[i].t)}V${Y(v[i])}`;
+  el.innerHTML = `<h3><bdi>${esc(g.name)}</bdi>, spots gone</h3><svg viewBox="0 0 400 96" preserveAspectRatio="none" role="img" aria-label="Standing spots gone over time" style="width:100%;height:72px;display:block"><path d="M4 88H396" stroke="#e3e7ec" vector-effect="non-scaling-stroke"/><path d="${d}" fill="none" stroke="${ST.S.color}" stroke-width="2" vector-effect="non-scaling-stroke"/><path stroke="#667079" vector-effect="non-scaling-stroke"/></svg><div class="muted"></div>`;
+  const svg = el.children[1], cap = el.children[2], base = `${num(v[0])} at ${when(S[0].t)} → ${num(v[v.length - 1])} now`; cap.textContent = base;
+  svg.onpointermove = e => { const r = svg.getBoundingClientRect(), t = Math.min(b, Math.max(a, a + ((e.clientX - r.left) / r.width * 400 - 4) / 392 * (b - a))); let i = 0; while (i < S.length - 1 && S[i + 1].t <= t) i++; svg.lastChild.setAttribute("d", `M${X(t)} 4V88`); cap.textContent = `${num(v[i])} at ${when(S[i].t)}`; };
+  svg.onpointerleave = () => { svg.lastChild.setAttribute("d", ""); cap.textContent = base; };
+  $("floors").append(el);
 }
 
 /* ---------- charts: three measures of very different size, so three axes ---------- */

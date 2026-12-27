@@ -1391,6 +1391,17 @@ CREATE TABLE IF NOT EXISTS kupat_left_history (
     available INTEGER NOT NULL,
     PRIMARY KEY (event_code, perf_code, at)
 ) WITHOUT ROWID;
+-- Kupat standing areas (seatmap.kupat_floor), one row per change. gone = spots
+-- taken (NULL when the area isn't listed), lo..hi = tickets left.
+CREATE TABLE IF NOT EXISTS seatmap_floor (
+    map_id TEXT NOT NULL,
+    block TEXT NOT NULL,
+    at TEXT NOT NULL,
+    gone INTEGER,
+    lo INTEGER NOT NULL,
+    hi INTEGER,
+    PRIMARY KEY (map_id, block, at)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS seatmap_counts (
     map_id TEXT NOT NULL,
     at TEXT NOT NULL,
@@ -5842,7 +5853,7 @@ def seatmap_error(mid, error, now_iso):
 
 
 def seatmap_store(row, layout, state, changes, pend, tags, meta, counts, now_iso,
-                  opened=False, counts_min_seconds=60):
+                  opened=False, counts_min_seconds=60, floor=()):
     """Save one good read. `row` is the seatmap_get() it was computed from."""
     mid = row["id"]
     first = not row["baseline_at"]
@@ -5873,7 +5884,7 @@ def seatmap_store(row, layout, state, changes, pend, tags, meta, counts, now_iso
         sets["baseline"] = "".join(base)
     if opened and was_open is False:
         sets["sale_opened_at"] = now_iso
-    if len(layout) != len(row["layout"]):
+    if layout != row["layout"]:
         sets["layout_gz"] = gzip.compress(json.dumps(layout, ensure_ascii=False).encode())
     if tags != row["tags"]:
         sets["tags_json"] = json.dumps(tags)
@@ -5910,6 +5921,13 @@ def seatmap_store(row, layout, state, changes, pend, tags, meta, counts, now_iso
                VALUES (?, ?, ?, ?, ?, ?, ?)""",
             [(mid, now_iso, c["kind"], c["frm"], c["to"], len(c["seats"]), json.dumps(c["seats"]))
              for c in changes])
+        for f in floor:
+            now = (f["gone"], f["left"], f["most"])
+            was = conn.execute("SELECT gone, lo, hi FROM seatmap_floor WHERE map_id = ? AND block = ? "
+                               "ORDER BY at DESC LIMIT 1", (mid, f["block"])).fetchone()
+            if not was or tuple(was) != now:
+                conn.execute("INSERT OR REPLACE INTO seatmap_floor (map_id, block, at, gone, lo, hi) "
+                             "VALUES (?, ?, ?, ?, ?, ?)", (mid, f["block"], now_iso, *now))
         last = conn.execute("SELECT at, counts_json FROM seatmap_counts WHERE map_id = ? "
                             "ORDER BY at DESC LIMIT 1", (mid,)).fetchone()
         if not last or (json.loads(last["counts_json"]) != counts and
@@ -5925,6 +5943,17 @@ def seatmap_changes(mid, since=0):
             "SELECT id, at, kind, frm, dest, seats_json FROM seatmap_changes "
             "WHERE map_id = ? AND id > ? ORDER BY id", (mid, since)).fetchall()
     return [[r["id"], r["at"], r["kind"], r["frm"], r["dest"], json.loads(r["seats_json"])] for r in rows]
+
+
+def seatmap_floor(mid):
+    """{area: [[at, gone, lo, hi], ...]} for a map's standing areas."""
+    with connect() as conn:
+        rows = conn.execute("SELECT block, at, gone, lo, hi FROM seatmap_floor WHERE map_id = ? "
+                            "ORDER BY block, at", (mid,)).fetchall()
+    out = {}
+    for r in rows:
+        out.setdefault(r["block"], []).append([r["at"], r["gone"], r["lo"], r["hi"]])
+    return out
 
 
 def seatmap_counts(mid):
@@ -5963,4 +5992,5 @@ def seatmap_remove(mid):
     with connect() as conn:
         conn.execute("DELETE FROM seatmap_changes WHERE map_id = ?", (mid,))
         conn.execute("DELETE FROM seatmap_counts WHERE map_id = ?", (mid,))
+        conn.execute("DELETE FROM seatmap_floor WHERE map_id = ?", (mid,))
         return conn.execute("DELETE FROM seatmaps WHERE id = ?", (mid,)).rowcount
