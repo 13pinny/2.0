@@ -1,5 +1,5 @@
 """End-to-end test on a real Mac: three Chrome windows, real clicks. e2e.py <app binary> <drive binary>"""
-import http.server, json, os, subprocess, sys, tempfile, threading, time
+import http.server, json, os, socketserver, subprocess, sys, tempfile, threading, time
 APP, DRIVE = sys.argv[1:3]
 log = []
 PAGE = b"""<!doctype html><title>w</title><body style="margin:0;height:5000px">
@@ -17,7 +17,10 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         log.append(json.loads(self.rfile.read(int(self.headers['Content-Length'])))); self.send_response(204); self.end_headers()
     def log_message(self, *a): pass
-srv = http.server.ThreadingHTTPServer(('127.0.0.1', 8123), H)
+class Server(http.server.ThreadingHTTPServer):
+    # the stock one looks up the host name, which pops up a local-network permission dialog
+    def server_bind(self): socketserver.TCPServer.server_bind(self); self.server_name, self.server_port = 'localhost', 8123
+srv = Server(('127.0.0.1', 8123), H)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 prof = tempfile.mkdtemp()
 def chrome(i):
@@ -38,6 +41,7 @@ def wait(what, f, s=8, stop=False):
 def drive(*a): subprocess.run([DRIVE, *map(str, a)], check=True)
 chrome(1); wait('Chrome opens', lambda: '1' in got('geo'), 60, True)
 for i in (2, 3): chrome(i); wait(f'window {i} opens', lambda: str(i) in got('geo'), 20, True)
+subprocess.run(['screencapture', '-x', 'start.png'])
 app = subprocess.Popen([APP], env={**os.environ, 'MM_LOG': '1'}); time.sleep(3)
 assert app.poll() is None, 'app died'
 A, G, M, V = 0, 5, 46, 9
@@ -45,7 +49,7 @@ drive('key', A); time.sleep(3); drive('key', G)
 def tiled():
     g = got('geo'); return len({tuple(v[2:]) for v in g.values()}) == 1 and len({tuple(v[:2]) for v in g.values()}) == 3
 wait('tiled at one size', tiled); time.sleep(2.5); check('stays tiled', tiled(), got('geo'))
-g = got('geo'); subprocess.run(['screencapture', '-x', 'tiled.png']); print(g); x, y, w, h = g['1']; cx, cy = x + 60, y + 200
+g = got('geo'); subprocess.run(['screencapture', '-x', 'tiled.png']); print(g); x, y, w, h = g['1']; cx, cy = x + 150, y + 200
 drive('click', cx, cy); time.sleep(1.5); print('first click on an inactive window:', got('click'))
 log.clear(); drive('click', cx, cy); time.sleep(1.5); check('off = only my window', set(got('click')) == {'1'}, got('click'))
 log.clear(); drive('key', M); time.sleep(1); drive('click', cx, cy)
@@ -59,13 +63,13 @@ check('two quick clicks: twice each', c == list('112233'), c)
 log.clear(); drive('scroll', cx, cy, -300)
 wait('scroll mirrored', lambda: len(got('scroll')) == 3); time.sleep(1); s = got('scroll')
 check('same scroll distance', bool(s) and all(v > 0 for v in s.values()) and max(s.values()) - min(s.values()) <= 5, s); print(s)
-log.clear(); drive('click', x + 60, y + 40); wait('fields clicked', lambda: len(got('click')) == 3); time.sleep(1)
+log.clear(); drive('click', x + 150, y + 40); wait('fields clicked', lambda: len(got('click')) == 3); time.sleep(1)
 subprocess.run('pbcopy', input=b'hello', check=True); drive('key', V)
 wait('paste in all', lambda: list(got('input').values()) == ['hello'] * 3); time.sleep(1)
 # clicking a tagged window that isn't the active one
-log.clear(); x2, y2 = g['2'][:2]; drive('click', x2 + 60, y2 + 200); time.sleep(2.5)
+log.clear(); x2, y2 = g['2'][:2]; drive('click', x2 + 150, y2 + 200); time.sleep(2.5)
 check('click that only brings a window forward: mirrored nowhere', not got('click'), got('click'))
-drive('click', x2 + 60, y2 + 200); time.sleep(3)
+drive('click', x2 + 150, y2 + 200); time.sleep(3)
 c = [e['w'] for e in log if e['k'] == 'click']; check('switching window: once each', sorted(c) == ['1', '2', '3'], c)
 drive('key', M); time.sleep(1); drive('click', cx, cy); time.sleep(1); log.clear(); drive('click', cx, cy); time.sleep(2)
 check('off again', set(got('click')) == {'1'}, got('click'))

@@ -58,13 +58,13 @@ struct Win {
         return CGRect(origin: pt, size: sz)
     }
 
-    func setFrame(_ r: CGRect) {
+    func setFrame(_ r: CGRect, sizeLast: Bool = false) {
         var p = r.origin, s = r.size
         let pos = AXValueCreate(.cgPoint, &p)!, size = AXValueCreate(.cgSize, &s)!
         // position again last: macOS clamps the size to the screen the window is on
         AXUIElementSetAttributeValue(el, kAXPositionAttribute as CFString, pos)
         AXUIElementSetAttributeValue(el, kAXSizeAttribute as CFString, size)
-        AXUIElementSetAttributeValue(el, kAXPositionAttribute as CFString, pos)
+        if !sizeLast { AXUIElementSetAttributeValue(el, kAXPositionAttribute as CFString, pos) }
     }
 
     func focus() {
@@ -176,12 +176,13 @@ final class Mirror {
         prune()
         guard !targets.isEmpty, let main = NSScreen.main, let primary = NSScreen.screens.first
         else { return changed("Tag some windows first.") }
-        let v = main.visibleFrame, n = targets.count
+        // a small gap all round: macOS stretches a window that sits exactly on the Dock's edge
+        let v = main.visibleFrame.insetBy(dx: 6, dy: 6), n = targets.count
         let top = primary.frame.maxY - v.maxY         // AppKit is bottom-up, windows are top-down
         let cols = Int(Double(n).squareRoot().rounded(.up)), rows = (n + cols - 1) / cols
         let w = (v.width / CGFloat(cols)).rounded(.down), h = (v.height / CGFloat(rows)).rounded(.down)
         let plan = targets.enumerated().map { i, t in
-            (t, CGRect(x: v.minX + CGFloat(i % cols) * w, y: top + CGFloat(i / cols) * h, width: w, height: h))
+            (t, CGRect(x: v.minX + CGFloat(i % cols) * w, y: top + CGFloat(i / cols) * h, width: w - 4, height: h - 4))
         }
         changed("Tiling...")
         settle(plan, tries: 6)
@@ -195,7 +196,10 @@ final class Mirror {
                 || abs(f.width - want.width) > 2 || abs(f.height - want.height) > 2
         }
         if tries > 0 {
-            off.forEach { $0.0.setFrame($0.1) }
+            off.forEach { t, want in
+                debug("window \(t.id) is \(t.frame ?? .zero), want \(want)")
+                t.setFrame(want, sizeLast: tries % 2 == 1)
+            }
             return later(0.25) { self.settle(plan, tries: tries - 1) }
         }
         let sizes = Set(plan.compactMap { $0.0.frame }.map { "\(Int($0.width))x\(Int($0.height))" })
