@@ -237,7 +237,7 @@ function drawList() {
   const list = maps.filter(m => !q || (m.name + " " + m.venue).toLowerCase().includes(q)).sort((a, b) => a.ended - b.ended);
   $("maps").innerHTML = !list.length && q ? '<span class="muted">No tracked show matches.</span>' : list.map(m => `<button data-id="${esc(m.id)}" aria-pressed="${m.id === cur}"><b dir="auto">${esc(m.name)}</b>
     <span>${m.starts_at ? fShort.format(new Date(m.starts_at)) : ""} · ${m.source === "tm" ? "Ticketmaster" : m.auto ? "Kupat, added automatically" : "Kupat"}</span>
-    <span class="${m.last_error && !m.line ? "bad" : ""}">${m.line ? "In Kupat's waiting line" : m.last_error ? "Last read failed" : m.paused ? "Paused" : m.ended ? "Show over" : !m.baseline_at ? "Loading the map…" : `${num(m.counts.A)} on sale · ${m.unknown ? num(m.counts.S) + " sold since added" : pct(m.released, m.seats) + " released"}`}</span></button>`).join("");
+    <span class="${m.last_error && !m.line && !m.paused && !m.ended ? "bad" : ""}">${m.paused ? "Paused, not being read" : m.ended ? "Show over" : m.line ? "In Kupat's waiting line" : m.last_error ? "Last read failed" : !m.baseline_at ? "Loading the map…" : `${num(m.counts.A)} on sale · ${m.unknown ? num(m.counts.S) + " sold since added" : pct(m.released, m.seats) + " released"}`}</span></button>`).join("");
 }
 $("findMap").oninput = drawList;
 $("auto").onchange = async e => {
@@ -265,7 +265,7 @@ $("addForm").onsubmit = async e => {
 function resetDates() { $("dates").hidden = true; $("dates").innerHTML = ""; $("addBtn").textContent = "Track seats"; }
 $("url").oninput = () => { resetDates(); say(""); };
 $("maps").onclick = e => { const b = e.target.closest("button"); if (b) open(b.dataset.id); };
-$("pause").onclick = async () => { try { await api("/api/seatmap/action", {id: cur, action: D.paused ? "resume" : "pause"}); D.paused = !D.paused; head(); loadList(); } catch (e) { say(e.message, true); } };
+$("pause").onclick = async () => { try { await api("/api/seatmap/action", {id: cur, action: D.paused ? "resume" : "pause"}); D.paused = !D.paused; D.last_error = D.line = null; head(); loadList(); } catch (e) { say(e.message, true); } };
 $("remove").onclick = async () => {
   if (!confirm("Stop tracking this show and delete its seat history?")) return;
   try { await api("/api/seatmap/action", {id: cur, action: "remove"}); cur = null; D = null; $("view").hidden = true; history.replaceState(0, "", "/seatmap"); await loadList(); if (maps[0]) open(maps[0].id); } catch (e) { say(e.message, true); }
@@ -310,10 +310,10 @@ function head() {
   $("title").textContent = D.name; $("sub").textContent = [D.venue, D.starts_at && fDate.format(new Date(D.starts_at))].filter(Boolean).join(" · ");
   $("open").href = D.url; $("pause").textContent = D.paused ? "Resume" : "Pause";
   const f = $("fresh"), stale = D.last_ok_at && !D.paused && !D.ended && Date.now() - new Date(D.last_ok_at) > 6e4 * (D.source === "tm" ? 2 : !D.auto ? 5 : D.status === "not_yet" ? 45 : 15);
-  f.className = D.last_error && !D.line || stale && !D.line ? "err" : "muted"; f.title = D.last_error || "";
-  f.textContent = D.line ? "In Kupat's waiting line: " + D.line : D.last_error ? "Last read failed: " + D.last_error.slice(0, 90) : D.paused ? "Paused" : D.ended ? "Show over, history kept" : D.last_ok_at ? "Read " + ago(D.last_ok_at) : "";
+  f.className = !D.paused && !D.ended && !D.line && (D.last_error || stale) ? "err" : "muted"; f.title = D.last_error || "";
+  f.textContent = D.paused ? "Paused, not being read" : D.ended ? "Show over, history kept" : D.line ? "In Kupat's waiting line: " + D.line : D.last_error ? "Last read failed: " + D.last_error.slice(0, 90) : D.last_ok_at ? "Read " + ago(D.last_ok_at) : "";
   $("overlay").hidden = !!D.layout.length;
-  $("overlay").textContent = D.baseline_at ? "This date has no numbered seats, only standing areas or boxes. See the tab on the right." : D.line ? `Kupat put a waiting line in front of this sale. We're in it (${D.line}), and the seats appear once it's our turn.` : D.last_error ? "Couldn't read this map yet. It will keep trying." : "Reading every seat for the first time…";
+  $("overlay").textContent = D.baseline_at ? "This date has no numbered seats, only standing areas or boxes. See the tab on the right." : D.paused ? "This map is paused, so nothing is being read. Click Resume above to start." : D.line ? `Kupat put a waiting line in front of this sale. We're in it (${D.line}), and the seats appear once it's our turn.` : D.last_error ? "Couldn't read this map yet. It will keep trying." : "Reading every seat for the first time…";
 }
 function tally(s) { const c = {A: 0, C: 0, S: 0, I: 0, H: 0, P: 0, U: 0}; for (const x of s) if (x !== "X") c[x]++; return c; }
 function tiles() {

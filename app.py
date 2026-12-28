@@ -8893,6 +8893,9 @@ def api_seatmap_action():
     mid, action = body.get("id") or "", body.get("action")
     if action in ("pause", "resume"):
         ok = db.seatmap_set_paused(mid, action == "pause")
+        if ok and action == "resume" and SEATMAP_ENABLED:   # read it now; the next tick does if one is running
+            threading.Thread(target=seatmap.tick, args=("tm" if mid.startswith("tm:") else "kupat", mid),
+                             daemon=True).start()
     elif action == "remove":
         ok = db.seatmap_remove(mid)
     else:
