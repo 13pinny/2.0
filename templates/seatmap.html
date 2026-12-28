@@ -237,7 +237,7 @@ function drawList() {
   const list = maps.filter(m => !q || (m.name + " " + m.venue).toLowerCase().includes(q)).sort((a, b) => a.ended - b.ended);
   $("maps").innerHTML = !list.length && q ? '<span class="muted">No tracked show matches.</span>' : list.map(m => `<button data-id="${esc(m.id)}" aria-pressed="${m.id === cur}"><b dir="auto">${esc(m.name)}</b>
     <span>${m.starts_at ? fShort.format(new Date(m.starts_at)) : ""} · ${m.source === "tm" ? "Ticketmaster" : m.auto ? "Kupat, added automatically" : "Kupat"}</span>
-    <span class="${m.last_error ? "bad" : ""}">${m.last_error ? "Last read failed" : m.paused ? "Paused" : m.ended ? "Show over" : !m.baseline_at ? "Loading the map…" : `${num(m.counts.A)} on sale · ${m.unknown ? num(m.counts.S) + " sold since added" : pct(m.released, m.seats) + " released"}`}</span></button>`).join("");
+    <span class="${m.last_error && !m.line ? "bad" : ""}">${m.line ? "In Kupat's waiting line" : m.last_error ? "Last read failed" : m.paused ? "Paused" : m.ended ? "Show over" : !m.baseline_at ? "Loading the map…" : `${num(m.counts.A)} on sale · ${m.unknown ? num(m.counts.S) + " sold since added" : pct(m.released, m.seats) + " released"}`}</span></button>`).join("");
 }
 $("findMap").oninput = drawList;
 $("auto").onchange = async e => {
@@ -298,9 +298,9 @@ async function refresh() {
     const j = await api(`/api/seatmap/map?id=${encodeURIComponent(id)}&since=${last}`);
     if (seq !== loadSeq) return;
     if (j.seats_n !== D.layout.length - (D.state.match(/X/g) || []).length || (!D.baseline_at && j.baseline_at)) return open(id);
-    const add = j.changes, stand = JSON.stringify(j.standing) !== JSON.stringify(D.standing); delete j.changes; Object.assign(D, j); D.changes.push(...add);
+    const add = j.changes, moved = (j.left || []).length !== (D.left || []).length, stand = JSON.stringify(j.standing) !== JSON.stringify(D.standing); delete j.changes; Object.assign(D, j); D.changes.push(...add);
     if (at === null) shown = dress(D.state);
-    head(); tiles(); if (add.length) { keys(); side(); charts(); draw(); card(); } else if (stand) side();
+    head(); tiles(); if (moved && !add.length) charts(); if (add.length) { keys(); side(); charts(); draw(); card(); } else if (stand) side();
     loadList();
   } catch (e) { $("fresh").textContent = "Can't reach the server"; $("fresh").className = "err"; }
   if (seq === loadSeq) schedule();
@@ -310,15 +310,17 @@ function head() {
   $("title").textContent = D.name; $("sub").textContent = [D.venue, D.starts_at && fDate.format(new Date(D.starts_at))].filter(Boolean).join(" · ");
   $("open").href = D.url; $("pause").textContent = D.paused ? "Resume" : "Pause";
   const f = $("fresh"), stale = D.last_ok_at && !D.paused && !D.ended && Date.now() - new Date(D.last_ok_at) > 6e4 * (D.source === "tm" ? 2 : !D.auto ? 5 : D.status === "not_yet" ? 45 : 15);
-  f.className = D.last_error || stale ? "err" : "muted"; f.title = D.last_error || "";
-  f.textContent = D.last_error ? "Last read failed: " + D.last_error.slice(0, 90) : D.paused ? "Paused" : D.ended ? "Show over, history kept" : D.last_ok_at ? "Read " + ago(D.last_ok_at) : "";
+  f.className = D.last_error && !D.line || stale && !D.line ? "err" : "muted"; f.title = D.last_error || "";
+  f.textContent = D.line ? "In Kupat's waiting line: " + D.line : D.last_error ? "Last read failed: " + D.last_error.slice(0, 90) : D.paused ? "Paused" : D.ended ? "Show over, history kept" : D.last_ok_at ? "Read " + ago(D.last_ok_at) : "";
   $("overlay").hidden = !!D.layout.length;
-  $("overlay").textContent = D.baseline_at ? "This date has no numbered seats, only standing areas or boxes. See the tab on the right." : D.last_error ? "Couldn't read this map yet. It will keep trying." : "Reading every seat for the first time…";
+  $("overlay").textContent = D.baseline_at ? "This date has no numbered seats, only standing areas or boxes. See the tab on the right." : D.line ? `Kupat put a waiting line in front of this sale. We're in it (${D.line}), and the seats appear once it's our turn.` : D.last_error ? "Couldn't read this map yet. It will keep trying." : "Reading every seat for the first time…";
 }
 function tally(s) { const c = {A: 0, C: 0, S: 0, I: 0, H: 0, P: 0, U: 0}; for (const x of s) if (x !== "X") c[x]++; return c; }
 function tiles() {
   const c = tally(shown), n = Object.values(c).reduce((a, b) => a + b), rel = c.A + c.C + c.S, un = c.H + c.P;
   const t = (l, v, s) => `<div class="panel tile"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${s}</div></div>`;
+  const lf = D.left || [], ln = lf[lf.length - 1], share = ln ? t("Tickets left", (ln[1] * 100).toFixed(1) + "%", "of the whole show") : "";
+  if (!D.baseline_at && ln) { $("tiles").innerHTML = share; return; }
   let h = t("Seats in venue", num(n), "numbered seats");
   if (c.U) h += t("Released since added", num(D.baseline ? rel : 0), "on sale, in carts or sold") + t("Unknown", num(c.U), "sold or never released");
   else h += t("Released", num(rel), pct(rel, n) + " of the venue") + t("Not released", num(un), pct(un, n) + " of the venue");
@@ -328,6 +330,7 @@ function tiles() {
   h += t("Sold, last hour", num(soldSince(1)), num(soldSince(24)) + " in 24h · " + num(soldSince(168)) + " in 7d");
   const fl = D.source === "kupat" && at === null ? D.standing.filter(g => g.gone != null) : [];
   if (fl.length) h += t("Standing spots gone", num(fl.reduce((a, g) => a + g.gone, 0)), D.floor_left != null ? num(D.floor_left) + " left" : "sold, in carts or held");
+  if (D.line) h += share;
   $("tiles").innerHTML = h;
 }
 
@@ -669,18 +672,20 @@ function floorChart(g) {
 
 /* ---------- charts: three measures of very different size, so three axes ---------- */
 function charts() {
-  const S = D.series.map(p => ({t: +new Date(p.at), p})); if (D.counts && D.last_ok_at) S.push({t: +new Date(D.last_ok_at), p: D.counts});
+  const all = D.series.map(p => ({t: +new Date(p.at), p})); if (D.counts && D.last_ok_at) all.push({t: +new Date(D.last_ok_at), p: D.counts});
   const unk = (D.state || "").includes("U"), C = [["On sale", p => p.A, ST.A.color], [unk ? "Sold since added" : D.source === "tm" ? "Sold or issued" : "Sold", p => p.S, ST.S.color], unk ? ["Pulled back", p => p.P, ST.P.color] : ["Not released", p => p.H + p.P, "#7d8894"]];
+  const lf = (D.left || []).map(p => ({t: +new Date(p[0]), p: p[1]})), show = (n, k) => C[k][3] ? (n * 100).toFixed(1) + "%" : num(n);
+  if (lf.length) C.unshift(["Share of tickets left", p => p, "#0969da", lf]); if (!D.baseline_at) C.splice(lf.length ? 1 : 0);
   $("charts").innerHTML = C.map(([n]) => `<div class="panel"><h3>${n}</h3><svg viewBox="0 0 400 96" preserveAspectRatio="none" role="img" aria-label="${n} over time"></svg><div class="muted"></div></div>`).join("");
   [...$("charts").children].forEach((el, k) => {
-    const f = C[k][1], v = S.map(s => f(s.p) || 0), svg = el.children[1], cap = el.children[2];
+    const own = C[k][3], S = own || all, f = C[k][1], v = S.map(s => f(s.p) || 0), svg = el.children[1], cap = el.children[2];
     if (S.length < 2) { cap.textContent = "A line appears once something changes."; svg.style.display = "none"; return; }
-    let lo = Math.min(...v), hi = Math.max(...v); const base = `${num(v[0])} at ${when(S[0].t)} → ${num(v[v.length - 1])} now`; if (hi === lo) { hi++; lo = Math.max(0, lo - 1); }
+    let lo = Math.min(...v), hi = Math.max(...v); const base = `${show(v[0], k)} at ${when(S[0].t)} → ${show(v[v.length - 1], k)} now`; if (hi === lo) { hi++; lo = Math.max(0, lo - 1); }
     const a = S[0].t, b = Math.max(S[S.length - 1].t, a + 1), X = t => 4 + (t - a) / (b - a) * 392, Y = q => 88 - (q - lo) / (hi - lo) * 80;
     let d = `M${X(a)} ${Y(v[0])}`; for (let i = 1; i < S.length; i++) d += `H${X(S[i].t)}V${Y(v[i])}`;
     svg.innerHTML = `<path d="M4 88H396" stroke="#e3e7ec" vector-effect="non-scaling-stroke"/><path d="${d}" fill="none" stroke="${C[k][2]}" stroke-width="2" vector-effect="non-scaling-stroke"/><path class="h" stroke="#667079" vector-effect="non-scaling-stroke"/>`;
     cap.textContent = base;
-    svg.onpointermove = e => { const r = svg.getBoundingClientRect(), t = a + ((e.clientX - r.left) / r.width * 400 - 4) / 392 * (b - a); let i = 0; while (i < S.length - 1 && S[i + 1].t <= t) i++; svg.lastChild.setAttribute("d", `M${X(Math.min(b, Math.max(a, t)))} 4V88`); cap.textContent = `${num(v[i])} at ${when(S[i].t)}`; };
+    svg.onpointermove = e => { const r = svg.getBoundingClientRect(), t = a + ((e.clientX - r.left) / r.width * 400 - 4) / 392 * (b - a); let i = 0; while (i < S.length - 1 && S[i + 1].t <= t) i++; svg.lastChild.setAttribute("d", `M${X(Math.min(b, Math.max(a, t)))} 4V88`); cap.textContent = `${show(v[i], k)} at ${when(S[i].t)}`; };
     svg.onpointerleave = () => { svg.lastChild.setAttribute("d", ""); cap.textContent = base; };
   });
 }

@@ -1391,6 +1391,14 @@ CREATE TABLE IF NOT EXISTS kupat_left_history (
     available INTEGER NOT NULL,
     PRIMARY KEY (event_code, perf_code, at)
 ) WITHOUT ROWID;
+-- Share of the house left per Kupat map, from the public list of shows
+-- (seatmap.record_left): readable while a waiting line hides the seats.
+CREATE TABLE IF NOT EXISTS seatmap_left (
+    map_id TEXT NOT NULL,
+    at TEXT NOT NULL,
+    ratio REAL NOT NULL,
+    PRIMARY KEY (map_id, at)
+) WITHOUT ROWID;
 -- Kupat standing areas (seatmap.kupat_floor), one row per change. gone = spots
 -- taken (NULL when the area isn't listed), lo..hi = tickets left.
 CREATE TABLE IF NOT EXISTS seatmap_floor (
@@ -5945,6 +5953,24 @@ def seatmap_changes(mid, since=0):
     return [[r["id"], r["at"], r["kind"], r["frm"], r["dest"], json.loads(r["seats_json"])] for r in rows]
 
 
+def seatmap_left_last():
+    """{map id: (at, ratio)}, the latest share of the house left."""
+    with connect() as conn:
+        rows = conn.execute("SELECT map_id, MAX(at) AS at, ratio FROM seatmap_left GROUP BY map_id").fetchall()
+    return {r["map_id"]: (r["at"], r["ratio"]) for r in rows}
+
+
+def seatmap_left_add(rows):
+    with connect() as conn:
+        conn.executemany("INSERT OR REPLACE INTO seatmap_left (map_id, at, ratio) VALUES (?, ?, ?)", rows)
+
+
+def seatmap_left(mid):
+    with connect() as conn:
+        rows = conn.execute("SELECT at, ratio FROM seatmap_left WHERE map_id = ? ORDER BY at", (mid,)).fetchall()
+    return [[r["at"], r["ratio"]] for r in rows]
+
+
 def seatmap_floor(mid):
     """{area: [[at, gone, lo, hi], ...]} for a map's standing areas."""
     with connect() as conn:
@@ -5993,4 +6019,5 @@ def seatmap_remove(mid):
         conn.execute("DELETE FROM seatmap_changes WHERE map_id = ?", (mid,))
         conn.execute("DELETE FROM seatmap_counts WHERE map_id = ?", (mid,))
         conn.execute("DELETE FROM seatmap_floor WHERE map_id = ?", (mid,))
+        conn.execute("DELETE FROM seatmap_left WHERE map_id = ?", (mid,))
         return conn.execute("DELETE FROM seatmaps WHERE id = ?", (mid,)).rowcount

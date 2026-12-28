@@ -394,17 +394,21 @@ def run_seatmap_kupat():
 
 
 # New Kupat dates start being mapped on their own (switch on /seatmap).
-SEATMAP_AUTO_MINUTES = max(1, int(os.getenv("KARTIS_SEATMAP_AUTO_MINUTES") or 5))
+SEATMAP_AUTO_MINUTES = max(1, int(os.getenv("KARTIS_SEATMAP_AUTO_MINUTES") or 1))
 _last_seatmap_auto = {}
 
 
 def run_seatmap_auto():
     now = datetime.now(timezone.utc).isoformat()
     try:
-        added = seatmap.auto_add()
+        listed = seatmap.kupat_list()
+        added = seatmap.auto_add(listed)
+        seatmap.record_left(listed)
         _last_seatmap_auto.update(at=now, error=None, added=added)
         for mid in added:
             print(f"[seatmap] new Kupat show, now tracked: {mid}")
+        if added:       # first read now, not at the next tick
+            threading.Thread(target=run_seatmap_kupat, daemon=True).start()
     except Exception as e:
         _last_seatmap_auto.update(at=now, error=f"{type(e).__name__}: {e}")
         print(f"[seatmap] looking for new Kupat shows failed: {e}")
