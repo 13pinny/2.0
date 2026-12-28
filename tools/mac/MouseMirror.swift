@@ -88,7 +88,7 @@ struct Win {
     }
 
     // Topmost normal window (or one of our own) at a screen point.
-    static func idAt(_ p: CGPoint) -> (id: CGWindowID, pid: pid_t)? {
+    static func idAt(_ p: CGPoint) -> (id: CGWindowID, pid: pid_t, frame: CGRect)? {
         let opts: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
         for w in CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]] ?? [] {
             guard let pid = w[kCGWindowOwnerPID as String] as? pid_t,
@@ -97,7 +97,7 @@ struct Win {
                   let b = w[kCGWindowBounds as String] as? NSDictionary,
                   let r = CGRect(dictionaryRepresentation: b), r.contains(p),
                   let id = w[kCGWindowNumber as String] as? CGWindowID else { continue }
-            return (id, pid)
+            return (id, pid, r)
         }
         return nil
     }
@@ -106,7 +106,9 @@ struct Win {
 // MARK: mirroring
 
 enum Action { case click, scroll(Int32), paste }
-struct Job { let action: Action; let point: CGPoint? }
+// src: the tagged window you acted in, at `offset` from its top left. nil for paste (every window).
+// all: you acted during a replay, so your own window hasn't had it yet either.
+struct Job { let action: Action; var src: CGWindowID?; var offset = CGPoint.zero; var all = false }
 
 final class Mirror {
     static let shared = Mirror()
@@ -115,8 +117,8 @@ final class Mirror {
     var changed: (String?) -> Void = { _ in }
 
     private var queue: [Job] = [], busy = false
-    private var downAt: CGPoint?
-    private var scrollSum: Int64 = 0, scrollAt: CGPoint?, scrollTimer: Timer?
+    private var downAt: CGPoint?, click: Job?, swallowing = false
+    private var scrollSum: Int64 = 0, scroll: Job?, scrollTimer: Timer?
     private var tap: CFMachPort?
 
     // MARK: tagging
@@ -216,7 +218,7 @@ final class Mirror {
             }
             on = true
         }
-        queue = []; downAt = nil; scrollSum = 0; scrollAt = nil; scrollTimer?.invalidate()
+        queue = []; click = nil; swallowing = false; scrollSum = 0; scroll = nil; scrollTimer?.invalidate()
         if let tap { CGEvent.tapEnable(tap: tap, enable: on) }
         changed(on ? "Mirroring is ON." : "Mirroring is OFF.")
     }
@@ -230,7 +232,7 @@ final class Mirror {
         if !held.isDisjoint(with: [.maskControl, .maskAlternate, .maskCommand, .maskShift]) {
             return later(0.05) { self.paste() }
         }
-        enqueue(Job(action: .paste, point: nil))
+        enqueue(Job(action: .paste))
     }
 
     private func startTap() -> Bool {
@@ -239,38 +241,61 @@ final class Mirror {
             .reduce(CGEventMask(0)) { $0 | (1 << CGEventMask($1.rawValue)) }
         tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
                                 eventsOfInterest: mask, callback: { _, type, e, _ in
-            Mirror.shared.saw(type, e)
-            return Unmanaged.passUnretained(e)
+            Mirror.shared.saw(type, e) ? Unmanaged.passUnretained(e) : nil
         }, userInfo: nil)
         guard let tap else { return false }
         CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes)
         return true
     }
 
-    private func saw(_ type: CGEventType, _ e: CGEvent) {
+    // The tagged window under a point, as a job. Runs inside the event tap, so keep it quick.
+    private func job(_ a: Action, at p: CGPoint) -> Job? {
+        guard let hit = Win.idAt(p), targets.contains(where: { $0.id == hit.id }) else { return nil }
+        return Job(action: a, src: hit.id, offset: CGPoint(x: p.x - hit.frame.minX, y: p.y - hit.frame.minY), all: busy)
+    }
+
+    // Returns false to hold an event back. That happens only during a replay, when windows are
+    // moving in front of each other: the action is queued and then done in every window instead.
+    private func saw(_ type: CGEventType, _ e: CGEvent) -> Bool {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if on, let tap { CGEvent.tapEnable(tap: tap, enable: true) }
-            return
+            return true
         }
-        guard on, e.getIntegerValueField(.eventSourceUserData) != mark else { return }
+        guard on, e.getIntegerValueField(.eventSourceUserData) != mark else { return true }
         let p = e.location
         switch type {
         case .leftMouseDown:
-            downAt = e.flags.isDisjoint(with: [.maskCommand, .maskControl, .maskAlternate]) ? p : nil
+            click = nil; swallowing = false; downAt = p
+            guard e.flags.isDisjoint(with: [.maskCommand, .maskControl, .maskAlternate]),
+                  let j = job(.click, at: p) else { return true }
+            if j.all { swallowing = true }
+            // Chrome uses the first click on an inactive window only to bring it forward
+            else if Win.focused()?.id != j.src {
+                later(0) { self.changed("That click only brought the window forward. Click again.") }
+                return true
+            }
+            click = j
+            return !swallowing
         case .leftMouseUp:
-            if let d = downAt, abs(d.x - p.x) < 5, abs(d.y - p.y) < 5 { enqueue(Job(action: .click, point: d)) }
-            downAt = nil
+            let held = swallowing
+            if let j = click, let d = downAt, abs(d.x - p.x) < 5, abs(d.y - p.y) < 5 { enqueue(j) }
+            click = nil; swallowing = false
+            return !held
         case .scrollWheel:
+            if scroll == nil {
+                guard let j = job(.scroll(0), at: p) else { return true }
+                scroll = j
+            }
             scrollSum += e.getIntegerValueField(.scrollWheelEventPointDeltaAxis1)
-            if scrollAt == nil { scrollAt = p }
             scrollTimer?.invalidate()
             scrollTimer = Timer.scheduledTimer(withTimeInterval: scrollIdle, repeats: false) { [self] _ in
-                if on, let at = scrollAt, scrollSum != 0 {
-                    enqueue(Job(action: .scroll(Int32(clamping: scrollSum)), point: at))
+                if on, let j = scroll, scrollSum != 0 {
+                    enqueue(Job(action: .scroll(Int32(clamping: scrollSum)), src: j.src, offset: j.offset, all: j.all))
                 }
-                scrollSum = 0; scrollAt = nil
+                scrollSum = 0; scroll = nil
             }
-        default: break
+            return !(scroll?.all ?? false)
+        default: return true
         }
     }
 
@@ -285,36 +310,29 @@ final class Mirror {
         guard !queue.isEmpty else { busy = false; return }
         let job = queue.removeFirst()
         prune()
-        let isPaste = job.point == nil
+        let isPaste = job.src == nil
         let home = CGEvent(source: nil)?.location ?? .zero
-        var src: Win?, wins = targets, offset = CGPoint.zero
-        if let p = job.point {
-            guard let hit = Win.idAt(p), let s = targets.first(where: { $0.id == hit.id }), let f = s.frame
-            else { return runNext() }
-            src = s
-            offset = CGPoint(x: p.x - f.minX, y: p.y - f.minY)
-            wins.removeAll { $0.id == s.id }
-        } else {
-            src = Win.focused()
-        }
-        step(job, wins, offset, allowed: { isPaste || self.on }) {
+        let src = isPaste ? Win.focused() : targets.first { $0.id == job.src }
+        if !isPaste && src == nil { return runNext() }      // that window was closed or untagged
+        let wins = isPaste || job.all ? targets : targets.filter { $0.id != job.src }
+        step(job, wins, allowed: { isPaste || self.on }) {
             src?.focus()
             if !isPaste { self.moveMouse(home) }
             later(afterDelay) { self.runNext() }
         }
     }
 
-    private func step(_ job: Job, _ wins: [Win], _ offset: CGPoint,
+    private func step(_ job: Job, _ wins: [Win],
                       allowed: @escaping () -> Bool, done: @escaping () -> Void) {
         guard let w = wins.first, allowed() else { return done() }
-        let next = { later(afterDelay) { self.step(job, Array(wins.dropFirst()), offset, allowed: allowed, done: done) } }
+        let next = { later(afterDelay) { self.step(job, Array(wins.dropFirst()), allowed: allowed, done: done) } }
         w.focus()
         let deadline = Date().addingTimeInterval(focusTimeout)
         func attempt() {
             guard allowed(), let f = w.frame else { return next() }
-            let p = CGPoint(x: f.minX + offset.x, y: f.minY + offset.y)
+            let p = CGPoint(x: f.minX + job.offset.x, y: f.minY + job.offset.y)
             // never act unless the intended window is in front, and is what's under the point
-            let ready = Win.focused()?.id == w.id && (job.point == nil || Win.idAt(p)?.id == w.id)
+            let ready = Win.focused()?.id == w.id && (job.src == nil || Win.idAt(p)?.id == w.id)
             if ready { act(job.action, p); return next() }
             if Date() < deadline { return later(0.02, attempt) }
             debug("skipped window \(w.id): focused=\(Win.focused()?.id ?? 0) at point=\(Win.idAt(p)?.id ?? 0)")
