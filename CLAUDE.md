@@ -259,6 +259,10 @@ Each runner uses a threading lock as a poor-man's mutex so the scheduler can't s
 
 `supervisor.py` is the single binary Task Scheduler launches at boot. It spawns `watcher_only.py` as a child, runs `git pull --ff-only` every `KARTIS_PULL_INTERVAL_SECONDS` (default 300), and on new commits: terminates the child → `pip install -r requirements.txt` → restarts. Crash backoff is exponential up to 1h. The remote needs to be set up so the first manual `git pull` succeeded — after that Git Credential Manager handles automated pulls.
 
+## Merging
+
+The owner asked (2026-12-28) for finished work to be merged without asking. This applies to pull requests you opened yourself in the current session for work the owner asked for: once the change is tested, any checks are green and there are no conflicts or open review comments, mark the PR ready and merge it, then say so. Ask first when the change deletes or rewrites stored data, touches logins or secrets, spends money or changes live prices, or couldn't be tested. Never merge anyone else's PR under this rule. Merging may not update the live site by itself: `/opt/kartis/deploy/update.sh` on the server does.
+
 ## Conventions worth knowing
 
 - **Navigation lives in exactly one place: `templates/_sidebar.html`.** Every page includes it immediately after `<body>`; it renders the fixed left icon rail (Inventory, Sales, and the Books / Viagogo / Data / Tools groups, which open hover-or-click flyouts) and owns the `body { margin-left }` that makes room for itself. Adding a page means adding one row to `ks_solo` or a group's `links` there — nothing else. Two traps: the group key is `links`, **not** `items`, because Jinja resolves `g.items` to the dict's built-in `.items()` method and the template silently breaks; and the rail must not carry `overflow` in any axis — setting `overflow-y` forces the paired `overflow-x` to compute as `auto`, which clips the flyouts (they are laid out and hit-testable but never paint, so it looks like a hover bug). `/festival` and `/profit` are deliberately unlinked: festival is retired, and profit is reached from the "View Profit" link at the bottom of `/sales`.
