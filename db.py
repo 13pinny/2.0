@@ -6016,7 +6016,7 @@ def seatmap_net_sold(mid, since_iso):
 
 def seatmap_set_paused(mid, paused):
     with connect() as conn:
-        return conn.execute("UPDATE seatmaps SET paused = ? WHERE id = ?",
+        return conn.execute("UPDATE seatmaps SET paused = ?, last_error = NULL WHERE id = ?",
                             (1 if paused else 0, mid)).rowcount
 
 
