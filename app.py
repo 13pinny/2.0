@@ -2887,6 +2887,8 @@ def api_lysted_import():
         save(list(parsed.values()), now_iso)
         counts[key] = {"saved": len(parsed), "new": len(set(parsed) - before),
                        "unreadable": unreadable}
+        if key == "inventory" and parsed and not unreadable and key not in errors:
+            db.setting_set(LYSTED_GRID_FULL_KEY, now_iso, now_iso)
     last = {"at": now_iso, "counts": counts, "errors": errors}
     db.setting_set(LYSTED_PULL_KEY, json.dumps(last), now_iso)
     print(f"[kartis] lysted pull from Chrome: {counts} errors={errors}")
@@ -3034,6 +3036,76 @@ def mockup(name):
     return render_template(f"mockups/{name}.html")
 
 
+# When the whole Lysted inventory grid was last read to the end (UTC ISO).
+LYSTED_GRID_FULL_KEY = "lysted_grid_full_at"
+
+
+def _lysted_grid_live():
+    """Rows of Lysted's own inventory grid as of its last complete read.
+    Nothing prunes the `inventory` table, so an event that sold out or passed
+    keeps its last snapshot there. Any row older than the last complete read
+    is gone from Lysted."""
+    rows = db.all_inventory()
+    cutoff = db.setting_get(LYSTED_GRID_FULL_KEY)
+    if not cutoff:
+        # Pulls made before the setting existed.
+        last = _lysted_pull_last() or {}
+        if "inventory" in (last.get("counts") or {}) and "inventory" not in (last.get("errors") or {}):
+            cutoff = last.get("at")
+    cutoff = cutoff or _viagogo_stale_cutoff(rows)
+    return [r for r in rows if (r.get("last_seen_at") or "") >= cutoff]
+
+
+def _inventory_headline(rows):
+    """The Cash Tied / Unsold tiles: Lysted's own inventory total + live
+    viagogo listings + DICE tickets still held for upcoming shows.
+
+    Lysted comes off its grid, not the purchase orders in `rows`: old orders
+    are never removed, so summing them drifts far above what Lysted shows.
+    Everything else in `rows` is reported under `not_counted`, never added.
+    """
+    today = db.ny_day(datetime.now(timezone.utc).isoformat())
+    cost = {"lysted": 0.0, "viagogo": 0.0, "dice": 0.0}
+    tickets = {"lysted": 0, "viagogo": 0, "dice": 0}
+    not_counted = {}
+    viagogo_ask = 0.0
+
+    grid = _lysted_grid_live()
+    for r in grid:
+        cost["lysted"] += r.get("total_cost") or 0
+        tickets["lysted"] += r.get("tickets_count") or 0
+
+    for r in rows:
+        src, c, q = r["source"], r.get("cost") or 0, r.get("qty_unsold") or 0
+        iso = (r.get("event_date_iso") or "")[:10]
+        past = bool(iso) and iso < today
+        if src == "lysted":
+            if grid:
+                continue
+            # Grid never read: fall back to active upcoming purchase orders.
+            counted = not past and (r.get("status") or "").strip().lower() == "active"
+        else:
+            counted = src == "viagogo" or (src == "dice" and not past)
+        if counted:
+            cost[src] += c
+            tickets[src] += q
+            if src == "viagogo":
+                viagogo_ask += r.get("list_price") or 0
+        else:
+            key = "dice_past" if src == "dice" else src
+            not_counted[key] = not_counted.get(key, 0) + c
+
+    return {
+        "tickets": sum(tickets.values()),
+        "tickets_by_source": tickets,
+        "total_cost": round(sum(cost.values()), 2),
+        "cost_by_source": {k: round(v, 2) for k, v in cost.items()},
+        "viagogo_ask": round(viagogo_ask, 2),
+        "not_counted": {k: round(v, 2) for k, v in not_counted.items() if v},
+        "lysted_as_of": max((r.get("last_seen_at") or "" for r in grid), default="") or None,
+    }
+
+
 @app.route("/api/inventory-all")
 def api_inventory_all():
     rows, skipped = _build_unified_inventory()
@@ -3044,46 +3116,9 @@ def api_inventory_all():
         if r.get("source") == "manual":
             r["attachments"] = atts_by_owner.get(str(r.get("source_id")), [])
         by_source[r["source"]] = by_source.get(r["source"], 0) + 1
-    cost_by_source = {}
-    for r in rows:
-        cost_by_source[r["source"]] = cost_by_source.get(r["source"], 0) + (r["cost"] or 0)
-    # DICE holdings aren't unified-inventory rows (they live on /dice), but
-    # they're still cash tied up: avail = qty - user-matched resale sales
-    # (transfers deliberately ignored, same as api_dice_purchases).
-    dice_links = db.dice_sale_links_by_purchase()
-    dice_cost = 0.0
-    dice_tickets = 0
-    dice_avg = db.dice_avg_ppu_by_purchase()
-    for p in db.dice_purchases_all():
-        qty = p.get("qty") or 0
-        sold = sum(l.get("qty") or 0 for l in dice_links.get(p["id"], []))
-        avail = max(0, qty - sold)
-        if avail <= 0:
-            continue
-        ppu = dice_avg.get(p["id"])
-        dice_cost += (ppu or 0) * avail
-        dice_tickets += avail
-    if dice_tickets:
-        cost_by_source["dice"] = dice_cost
-    cost_by_source = {k: round(v, 2) for k, v in cost_by_source.items()}
-    # Split lysted into listed (status Active — this is the number Lysted's own
-    # dashboard shows) vs unlisted (Ready/Hold purchase orders: cash already
-    # spent that Lysted doesn't count as inventory value).
-    lysted_listed = sum(
-        r["cost"] or 0 for r in rows
-        if r["source"] == "lysted" and (r.get("status") or "").strip().lower() == "active"
-    )
-    lysted_split = {
-        "listed": round(lysted_listed, 2),
-        "unlisted": round(cost_by_source.get("lysted", 0) - lysted_listed, 2),
-    }
     totals = {
         "rows": len(rows),
-        "tickets": sum(r["qty_unsold"] for r in rows) + dice_tickets,
-        "total_cost": round(sum(r["cost"] or 0 for r in rows) + dice_cost, 2),
-        "cost_by_source": cost_by_source,
-        "lysted_split": lysted_split,
-        "dice_tickets": dice_tickets,
+        **_inventory_headline(rows),
         "by_source": by_source,
         "jerujam_skipped_dedupe": skipped,
         "auto_matched": len(db.all_matches()),

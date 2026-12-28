@@ -266,7 +266,12 @@ def _find_next_button(page):
     return None
 
 
+# True once _scrape_inventory reached the last page of the grid.
+_lysted_grid_complete = False
+
+
 def _scrape_inventory(page):
+    global _lysted_grid_complete
     out = []
     seen = set()
     for _ in range(30):  # safety cap
@@ -279,6 +284,7 @@ def _scrape_inventory(page):
                 out.append(row)
         next_btn = _find_next_button(page)
         if not next_btn:
+            _lysted_grid_complete = bool(out)
             break
         try:
             next_btn.click()
@@ -1443,11 +1449,15 @@ def scrape_all():
 
 
 def run_and_save():
-    global _cv_api_complete
+    global _cv_api_complete, _lysted_grid_complete
     _cv_api_complete = False
+    _lysted_grid_complete = False
     data = scrape_all()
     now_iso = datetime.now(timezone.utc).isoformat()
     db.upsert_inventory(data["lysted"], now_iso)
+    if _lysted_grid_complete:
+        # app.LYSTED_GRID_FULL_KEY: rows older than this are gone from Lysted.
+        db.setting_set("lysted_grid_full_at", now_iso, now_iso)
     db.upsert_lysted_purchases(data["lysted_purchases"], now_iso)
     db.upsert_lysted_sales(data["lysted_sales"], now_iso)
     db.upsert_viagogo(data["viagogo"], now_iso)

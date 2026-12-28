@@ -525,16 +525,19 @@ async function load() {
   document.getElementById("s-rows").textContent = t.rows ?? 0;
   document.getElementById("s-cost").textContent = money(t.total_cost);
   const cbs = t.cost_by_source || {};
-  const srcAbbr = { lysted: "L", viagogo: "V", jerujam: "J", manual: "M", dice: "D" };
-  const ls = t.lysted_split || {};
-  document.getElementById("s-cost-by").textContent = Object.entries(cbs)
-    .sort((a, b) => b[1] - a[1])
-    .map(([s, c]) => {
-      if (s === "lysted" && ls.unlisted > 0)
-        return `L ${money(ls.listed)} +${money(ls.unlisted)} unlisted`;
-      return `${srcAbbr[s] || s} ${money(c)}`;
-    })
-    .join(" · ");
+  const srcName = { lysted: "Lysted", viagogo: "Viagogo", dice: "DICE" };
+  const byEl = document.getElementById("s-cost-by");
+  byEl.textContent = Object.entries(srcName).map(([s, n]) => `${n} ${money(cbs[s] || 0)}`).join(" · ")
+    + (t.lysted_as_of && Date.now() - new Date(t.lysted_as_of) > 24 * 3600 * 1000
+      ? ` · Lysted as of ${new Date(t.lysted_as_of).toLocaleDateString()}` : "");
+  const ncName = { lysted: "Lysted purchase orders", jerujam: "JeruJam", manual: "pending", dice_past: "DICE past shows" };
+  const nc = Object.entries(t.not_counted || {}).map(([s, c]) => `${ncName[s] || s} ${money(c)}`);
+  byEl.parentElement.title = [
+    "Lysted's own inventory cost" + (t.lysted_as_of ? ", read " + new Date(t.lysted_as_of).toLocaleString() : ""),
+    `Viagogo at face value × tickets (${money(t.viagogo_ask)} at your asking prices)`,
+    "DICE tickets still held for upcoming shows",
+    ...(nc.length ? ["Not counted: " + nc.join(", ")] : []),
+  ].join("\n");
   const bs = t.by_source || {};
   document.getElementById("s-lysted").textContent = bs.lysted || 0;
   document.getElementById("s-viagogo").textContent = bs.viagogo || 0;
