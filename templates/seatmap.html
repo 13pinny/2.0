@@ -98,6 +98,7 @@
   .notes { margin-top: 12px; padding: 10px 14px; } .notes summary { cursor: pointer; font-weight: 600; }
   .notes li { margin: 4px 0; max-width: 90ch; }
   .err { color: var(--red); }
+  .rowsf { display: inline-flex; gap: 5px; align-items: center; } .rowsf input, .ed input.rw { width: 62px; border: 1px solid var(--line-2); background: var(--bg-2); border-radius: 6px; padding: 4px 6px; color: var(--text); }
   .bar select, .find { border: 1px solid var(--line-2); background: var(--bg-2); border-radius: 6px; padding: 4px 8px; }
   .find { width: 100%; padding: 7px 10px; margin-bottom: 8px; }
   .bar .hint { flex-basis: 100%; font-size: 12px; } .bar .hint:empty { display: none; }
@@ -107,7 +108,7 @@
   .big { position: fixed; inset: 0; z-index: 100; border-radius: 0; display: flex; flex-direction: column; } .big .stage { flex: 1; height: auto; min-height: 0; }
   .al { border-bottom: 1px solid var(--line); padding: 8px 2px; } .al .do { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; } .al .do button { padding: 3px 9px; font-size: 12px; }
   .ed { display: grid; gap: 10px; } .ed label { display: flex; gap: 8px; align-items: center; } .ed select, .ed input[type=number] { border: 1px solid var(--line-2); background: var(--bg-2); border-radius: 6px; padding: 5px 8px; min-width: 0; }
-  .ed .picks { display: flex; flex-wrap: wrap; gap: 5px; max-height: 130px; overflow: auto; } .ed input[type=number] { width: 90px; } .warn { background: #fff8e5; border: 1px solid #ecd9a0; border-radius: 6px; padding: 7px 9px; margin-bottom: 8px; }
+  .ed .picks { display: flex; flex-wrap: wrap; gap: 5px; max-height: 130px; overflow: auto; } .ed #edMax { width: 90px; } .warn { background: #fff8e5; border: 1px solid #ecd9a0; border-radius: 6px; padding: 7px 9px; margin-bottom: 8px; }
   .empty { padding: 34px 20px; text-align: center; margin-top: 12px; }
   @media (max-width: 1000px) { .grid { grid-template-columns: minmax(0, 1fr); } .side .body { max-height: 420px; } .side .body:has(#ed) { max-height: none; } }
   @media (max-width: 720px) { header, main { padding-left: 10px; padding-right: 10px; } .charts { grid-template-columns: minmax(0, 1fr); }
@@ -149,6 +150,7 @@
             <button data-mode="status">Status</button><button data-mode="released">Released or not</button><button data-mode="price">Price</button><button data-mode="section">By section</button>
           </span>
           <label class="muted">Seats together <select id="together"><option value="0">Any</option><option value="1">Singles only</option><option value="2">2 or more</option><option value="3">3 or more</option><option value="4">4 or more</option><option value="5">5 or more</option><option value="6">6 or more</option><option value="8">8 or more</option><option value="10">10 or more</option></select></label>
+          <span class="muted rowsf">Rows <input type="number" id="rowLo" min="0" step="1" placeholder="from" aria-label="From row"> to <input type="number" id="rowHi" min="0" step="1" placeholder="to" aria-label="To row"></span>
           <span id="keys" style="display:contents"></span>
           <span class="hint muted" id="hint" role="status"></span>
         </div>
@@ -209,6 +211,7 @@ let filt = new Set(["released", "sold", "co"]), shown = "", at = null, picked = 
 const AVAIL = [[100, "100+", "#075c38"], [50, "50+", "#0b8350"], [25, "25+", "#2fae74"], [10, "10+", "#6cc99c"], [1, "1+", "#a6dfc3"], [0, "None", "#d3d9e0"]];
 const PRICE = ["#84b9f3", "#519ced", "#257de0", "#1b64be", "#1757ac", "#0f4a96", "#0e3d7e"], DIM = "#e4e8ed";
 let sortBy = {k: "not", up: false}, together = 0, secSel = null, find = "", tiers = [], runs = [], fitMemo = {};
+let rowLo = null, rowHi = null, rowMemo = null; /* the map's row filter */
 let draft = null, pick = "sec", box = null, wantMemo = null; /* the alert being set up, what a click on the map picks, the box being drawn */
 let V = {k: 1, x: 0, y: 0}, B = null, size = 5, grid = null, bySec = {}, timer = null, raf = 0, sel = null, over = null;
 
@@ -364,7 +367,7 @@ function geometry() {
 }
 /* each section's outline (its rows drawn thick), and the stretches of seats that really sit side by side */
 function rowsOf() {
-  const L = D.layout; runs = []; fitMemo = {};
+  const L = D.layout; runs = []; fitMemo = {}; rowMemo = null;
   for (const b of Object.values(bySec)) {
     b.path = new Path2D(); const rows = {};
     for (const i of b.i) if (L[i][3] !== null) (rows[L[i][1]] ||= []).push(i);
@@ -384,16 +387,21 @@ function rowsOf() {
     }
   }
 }
-/* seats on sale that fit the "seats together" choice */
+const rowNum = v => v === "" || !(+v >= 0) ? null : Math.floor(+v);
+function inRange(row, lo, hi) { if (lo === null && hi === null) return true; return /^\d+$/.test(row) && (lo === null || +row >= lo) && (hi === null || +row <= hi); }
+const rowsText = (lo, hi) => lo === null && hi === null ? "" : hi === null ? `row ${lo} and up` : lo === null ? `rows up to ${hi}` : lo === hi ? `row ${lo}` : `rows ${lo}–${hi}`;
+const rowOn = () => rowLo !== null || rowHi !== null;
+function rowFit() { return rowMemo ||= Uint8Array.from(D.layout, s => inRange(s[1], rowLo, rowHi)); }
+/* seats on sale that fit the "seats together" and rows choices */
 function fits() {
-  if (fitMemo.s === shown && fitMemo.n === together) return fitMemo.v;
-  const v = new Uint8Array(shown.length); let groups = 0;
-  if (!together) for (let i = 0; i < v.length; i++) v[i] = shown[i] === "A";
+  if (fitMemo.s === shown && fitMemo.n === together && fitMemo.r === rowFit()) return fitMemo.v;
+  const v = new Uint8Array(shown.length), rw = rowFit(); let groups = 0;
+  if (!together) for (let i = 0; i < v.length; i++) v[i] = shown[i] === "A" && rw[i];
   else for (const run of runs) for (let a = 0; a < run.length; a++) {
-    if (shown[run[a]] !== "A") continue; let z = a; while (z < run.length && shown[run[z]] === "A") z++;
+    if (shown[run[a]] !== "A" || !rw[run[a]]) continue; let z = a; while (z < run.length && shown[run[z]] === "A") z++;
     if (together === 1 ? z - a === 1 : z - a >= together) { groups++; for (let k = a; k < z; k++) v[run[k]] = 1; } a = z;
   }
-  fitMemo = {s: shown, n: together, v, groups}; return v;
+  fitMemo = {s: shown, n: together, r: rw, v, groups}; return v;
 }
 /* one color per price, or per neighbouring prices when there are more than seven */
 function priceTiers() {
@@ -424,7 +432,7 @@ function paint() {
     cx.fillStyle = "#e9edf2"; cx.strokeStyle = "#8b96a1"; cx.lineWidth = 1.5; cx.setLineDash([6, 4]); cx.beginPath(); s.kind === "round" ? cx.arc(x + sw / 2, y + sh / 2, sw / 2, 0, 7) : cx.roundRect(x, y, sw, sh, Math.min(10, sw / 4, sh / 4)); cx.fill(); cx.stroke(); cx.setLineDash([]);
     const long = Math.max(sw, sh), short = Math.min(sw, sh);
     if (long > 44 && short > 14) { cx.save(); cx.translate(x + sw / 2, y + sh / 2); if (tall) cx.rotate(-Math.PI / 2); cx.fillStyle = "#4b5661"; cx.textAlign = "center"; cx.textBaseline = "middle"; cx.font = "600 13px system-ui"; const two = short > 34 && long > 70; cx.fillText("Stage", 0, two ? -7 : 0); if (two) { cx.font = "11px system-ui"; cx.fillText("estimated", 0, 8); } cx.restore(); } }
-  const hot = picked && new Set(picked), want = wanted(), wsec = want && new Set([...want].map(i => L[i][0])), ok = fits(), dots = [], any = shown.includes("A");
+  const hot = picked && new Set(picked), want = wanted(), wsec = want && new Set([...want].map(i => L[i][0])), ok = fits(), dots = [], any = shown.includes("A"), rw = rowFit();
   if (mode === "section") {
     cx.save(); cx.translate(V.x, V.y); cx.scale(V.k, V.k); cx.lineJoin = cx.lineCap = "round"; cx.globalAlpha = hot ? .4 : 1;
     for (const [c, b] of Object.entries(bySec)) {
@@ -436,7 +444,7 @@ function paint() {
   } else for (let i = 0; i < L.length; i++) { /* a state that is switched off stays as a pale dot, so the room keeps its shape */
     const st = shown[i]; if (st === "X" || L[i][3] === null || (hot && hot.has(i))) continue;
     const x = L[i][3] * V.k + V.x, y = L[i][4] * V.k + V.y; if (x < -r || y < -r || x > w + r || y > h + r) continue;
-    let col = null, off = together && !ok[i];
+    let col = null, off = together && !ok[i] || !rw[i];
     if (mode === "price") { const t = tierOf(i); off ||= hidden.has(t) || any && st !== "A"; col = t < 0 ? "#c4ccd5" : tiers[t].color; }
     else off ||= hidden.has(mode === "status" ? st : relOf(st));
     if (want) { if (want.has(i)) { cx.fillStyle = "#24292f"; cx.beginPath(); cx.arc(x, y, r + Math.min(2, Math.max(.8, r * .3)), 0, 7); cx.fill(); } else off = true; }
@@ -450,7 +458,7 @@ function paint() {
     const x = L[i][3] * V.k + V.x, y = L[i][4] * V.k + V.y, q = Math.max(r, 4.5); shape(cx, shown[i], x, y, q);
     cx.lineWidth = i === sel ? 5 : 3; cx.strokeStyle = "#fff"; cx.beginPath(); cx.arc(x, y, q + 2, 0, 7); cx.stroke(); cx.lineWidth = i === sel ? 2.5 : 1.5; cx.strokeStyle = "#24292f"; cx.stroke(); }
   if (size * V.k > 24 && mode !== "section") { cx.fillStyle = "#fff"; cx.font = Math.min(12, size * V.k * .36) + "px system-ui"; cx.textAlign = "center"; cx.textBaseline = "middle";
-    L.forEach((s, i) => { if (s[3] === null || !"ASC".includes(shown[i]) && !(shown[i] === "I" && mode !== "status") || shown[i] === "C" && mode === "status" || together && !ok[i] || mode === "price" && any && shown[i] !== "A" || hidden.has(mode === "price" ? tierOf(i) : mode === "status" ? shown[i] : relOf(shown[i]))) return; const x = s[3] * V.k + V.x, y = s[4] * V.k + V.y; if (x > 0 && y > 0 && x < w && y < h) cx.fillText(s[2], x, y); }); }
+    L.forEach((s, i) => { if (s[3] === null || !"ASC".includes(shown[i]) && !(shown[i] === "I" && mode !== "status") || shown[i] === "C" && mode === "status" || together && !ok[i] || !rw[i] || mode === "price" && any && shown[i] !== "A" || hidden.has(mode === "price" ? tierOf(i) : mode === "status" ? shown[i] : relOf(shown[i]))) return; const x = s[3] * V.k + V.x, y = s[4] * V.k + V.y; if (x > 0 && y > 0 && x < w && y < h) cx.fillText(s[2], x, y); }); }
   if (box) { const x = Math.min(box[0], box[2]), y = Math.min(box[1], box[3]), bw = Math.abs(box[2] - box[0]), bh = Math.abs(box[3] - box[1]); cx.fillStyle = "rgba(9,105,218,.12)"; cx.strokeStyle = "#0969da"; cx.lineWidth = 1.5; cx.fillRect(x, y, bw, bh); cx.strokeRect(x, y, bw, bh); }
   cx.font = "600 12px system-ui"; cx.textAlign = "center"; cx.textBaseline = "middle"; cx.lineWidth = 4; cx.lineJoin = "round";
   if (size * V.k < 16 || mode === "section") for (const [c, b] of Object.entries(bySec)) {
@@ -530,17 +538,19 @@ function openSec(c, zoomTo) { secSel = c; sel = null; card(); if (c !== null && 
 function secTip(e, c) {
   const t = $("tip"); if (c === null || e.pointerType === "touch" || c === secSel) { t.hidden = true; return; }
   const n = counts(c), b = bySec[c], ok = fits(), m = b.i.reduce((q, i) => q + ok[i], 0);
-  t.innerHTML = `<b dir="auto">${esc(secName(c))}</b><br>${num(n.A)} of ${num(b.i.length)} seats on sale${together ? `<br>${num(m)} ${togetherText()}` : ""}<br>${num(n.S)} sold`; t.hidden = false;
+  t.innerHTML = `<b dir="auto">${esc(secName(c))}</b><br>${num(n.A)} of ${num(b.i.length)} seats on sale${rowOn() || together ? `<br>${num(m)} ${filterText()}` : ""}<br>${num(n.S)} sold`; t.hidden = false;
   t.style.left = Math.max(4, Math.min(e.clientX + 14, innerWidth - t.offsetWidth - 8)) + "px"; t.style.top = (e.clientY + 18 + t.offsetHeight > innerHeight ? e.clientY - t.offsetHeight - 10 : e.clientY + 18) + "px";
 }
 const togetherText = () => together === 1 ? "are single seats" : `are in groups of ${together} or more`;
+/* "12 are in rows 1–5, in groups of 2 or more" */
+const filterText = () => [rowOn() && "in " + rowsText(rowLo, rowHi), together && togetherText().replace(/^are /, "")].filter(Boolean).join(", ");
 function secCard(c) {
   const el = $("card"), n = counts(c), b = bySec[c], unk = n.U > 0, ok = fits(), by = {};
   for (const i of b.i) if (ok[i]) { const g = D.source === "kupat" ? (D.prices[D.tag_names[D.tags[i]]] || {}).name || "" : "", k = g + "|" + (price(i) || ""); by[k] = (by[k] || 0) + 1; }
   const line = (l, v) => `<div><span>${l}</span><span>${v}</span></div>`;
   el.innerHTML = `<button class="x" data-s="x" aria-label="Close section details">×</button><b dir="auto">${esc(secName(c))}</b>${num(n.A)} of ${num(b.i.length)} seats on sale
     <div class="rows">${n.C ? line("In carts", num(n.C)) : ""}${line(unk ? "Sold since added" : "Sold", num(n.S))}${n.I ? line("Ticket issued", num(n.I)) : ""}${unk ? line("Unknown", num(n.U)) : ""}${n.H + n.P || !unk ? line("Not released", num(n.H + n.P)) : ""}</div>
-    ${n.A ? `<div class="rows"><strong>${together ? "On sale, " + (together === 1 ? "singles" : together + "+ together") : "On sale by price"}</strong>${Object.entries(by).sort((x, y) => +x[0].split("|").pop() - +y[0].split("|").pop()).map(([k, v]) => { const q = k.lastIndexOf("|"), p = k.slice(q + 1); return line(`<bdi>${esc(k.slice(0, q))}</bdi> ${p ? "₪" + num(p) : "No price listed"}`, num(v)); }).join("") || line("None", 0)}</div>` : ""}
+    ${n.A ? `<div class="rows"><strong>${together ? "On sale, " + (together === 1 ? "singles" : together + "+ together") : "On sale by price"}${rowOn() ? ", " + rowsText(rowLo, rowHi) : ""}</strong>${Object.entries(by).sort((x, y) => +x[0].split("|").pop() - +y[0].split("|").pop()).map(([k, v]) => { const q = k.lastIndexOf("|"), p = k.slice(q + 1); return line(`<bdi>${esc(k.slice(0, q))}</bdi> ${p ? "₪" + num(p) : "No price listed"}`, num(v)); }).join("") || line("None", 0)}</div>` : ""}
     ${mode === "section" ? `<button class="go" data-s="seats">Show the seats</button>` : ""}<button class="go" data-s="alert">🔔 Alert me about this section</button>`;
   el.hidden = false;
 }
@@ -566,6 +576,7 @@ function tip(e, i) {
 /* ---------- legend ---------- */
 function setMode(m) { mode = m; store("mode", m); hidden.clear(); if (m === "section") { sel = null; } card(); keys(); draw(); }
 document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => setMode(b.dataset.mode));
+$("rowLo").oninput = $("rowHi").oninput = () => { rowLo = rowNum($("rowLo").value); rowHi = rowNum($("rowHi").value); rowMemo = null; if (!D) return; keys(); card(); draw(); };
 $("together").onchange = e => { together = +e.target.value; keys(); card(); draw(); };
 function enlarge(on) { $("mapPanel").classList.toggle("big", on); $("big").setAttribute("aria-pressed", on); $("big").setAttribute("aria-label", on ? "Back to normal size" : "Enlarge the map"); $("big").title = $("big").getAttribute("aria-label"); document.body.style.overflow = on ? "hidden" : ""; resize(); fit(); }
 $("big").onclick = () => enlarge(!$("mapPanel").classList.contains("big"));
@@ -584,7 +595,7 @@ function keys() {
   $("keys").innerHTML = list.map(([k, col, name]) => `<button class="key" data-k="${k}" aria-pressed="${!hidden.has(k)}" title="Show or dim">${col ? `<i style="background:${col}"></i>` : `<canvas width="24" height="24"></canvas>`}${name}${mode === "section" ? ` · ${num(n[k])} section${n[k] === 1 ? "" : "s"}` : mode === "price" ? " · " + num(n[k]) + " seats" : " " + num(n[k])}</button>`).join("");
   $("keys").querySelectorAll("button").forEach((b, z) => { const k = list[z][0]; if (!list[z][1]) shape(b.firstChild.getContext("2d"), mode === "status" ? k : {R: "S", N: "H", U: "U", I: "I"}[k], 12, 12, 11); b.onclick = () => { hidden.has(k) ? hidden.delete(k) : hidden.add(k); b.setAttribute("aria-pressed", !hidden.has(k)); draw(); }; });
   let hit = 0; for (const x of ok) hit += x; const g = fitMemo.groups;
-  $("hint").textContent = [together ? `${num(hit)} of ${num(c.A)} seats on sale ${togetherText()}${together > 1 ? ` (${num(g)} group${g === 1 ? "" : "s"})` : ""}.` : "",
+  $("hint").textContent = [rowLo !== null && rowHi !== null && rowLo > rowHi ? "The first row is after the last row, so nothing fits." : together || rowOn() ? `${num(hit)} of ${num(c.A)} seats on sale are ${filterText()}${together > 1 ? ` (${num(g)} group${g === 1 ? "" : "s"})` : ""}.` : "",
     mode === "price" ? any ? `Seats on sale, colored by price.${D.source === "tm" ? " Ticketmaster lists one starting price per section." : ""}` : "Nothing is on sale, so every seat is colored by the last price listed." : mode === "section" ? "Sections shaded by how many seats are on sale. Click one for details." : ""].filter(Boolean).join(" ");
 }
 
@@ -674,15 +685,16 @@ function standing() {
 const picking = () => !!draft && tab === "ale", RK = "\u0001", LISTS = ["secs", "rows", "seats", "standing"];
 /* seats the alert being set up covers, null when there is nothing to show on the map */
 function wanted() {
-  if (!picking() || draft.all || !D) return null;
+  if (!picking() || !D || draft.all && draft.row_from === null && draft.row_to === null) return null;
   if (!wantMemo) { wantMemo = covered(draft); }
   return wantMemo.size ? wantMemo : null;
 }
+function narrow(d, set) { const lo = d.row_from ?? null, hi = d.row_to ?? null; if (lo !== null || hi !== null) for (const i of set) if (!inRange(D.layout[i][1], lo, hi)) set.delete(i); return set; }
 function covered(d) {
-  const out = new Set(); if (d.all) { for (let i = 0; i < D.layout.length; i++) out.add(i); return out; }
+  const out = new Set(); if (d.all) { for (let i = 0; i < D.layout.length; i++) out.add(i); return narrow(d, out); }
   for (const c of d.secs) for (const i of (bySec[c] || {i: []}).i) out.add(i);
   for (const k of d.rows) { const [c, r] = k.split(RK); for (const i of (bySec[c] || {i: []}).i) if (D.layout[i][1] === r) out.add(i); }
-  for (const i of d.seats) out.add(i); return out;
+  for (const i of d.seats) out.add(i); return narrow(d, out);
 }
 /* seats on sale right now that fit */
 function matches(d) {
@@ -692,8 +704,8 @@ function matches(d) {
   for (const run of runs) for (let a = 0; a < run.length; a++) { if (st[run[a]] !== "A") continue; let z = a; while (z < run.length && st[run[z]] === "A") z++; if (z - a >= n) for (let k = a; k < z; k++) if (fine(run[k])) out.push(run[k]); a = z; }
   return out;
 }
-const sets = r => ({...r, secs: new Set(r.secs), rows: new Set((r.rows || []).map(x => x.join(RK))), seats: new Set(r.seats), standing: new Set(r.standing)});
-const newDraft = () => ({all: false, ...sets({}), together: 1, max_price: null, carts: true, email: false});
+const sets = r => ({row_from: null, row_to: null, ...r, secs: new Set(r.secs), rows: new Set((r.rows || []).map(x => x.join(RK))), seats: new Set(r.seats), standing: new Set(r.standing)});
+const newDraft = () => ({all: false, ...sets({}), together: 1, row_from: rowLo, row_to: rowHi, max_price: null, carts: true, email: false});
 function startAlert(add) {
   if (!draft) draft = newDraft(); wantMemo = null;
   if (add) { draft.all = false; for (const k in add) for (const v of add[k]) draft[k].add(v); if (add.seats) pick = "seat"; }
@@ -745,6 +757,7 @@ function editor() {
       ${areas.length ? `<select id="edArea" aria-label="Add a standing area or box"><option value="">Or add a standing area or box…</option>${areas.map(g => opt(g.block, esc(g.name))).join("")}</select>` : ""}
       <div class="picks" id="edList"></div></div>
     <label>Seats together <select id="edTog">${[1, 2, 3, 4, 5, 6, 8, 10].map(n => opt(n, n === 1 ? "Any, singles too" : n + " or more", +d.together === n)).join("")}</select></label>
+    <div class="rowsf">Rows <input type="number" class="rw" id="edLo" min="0" step="1" placeholder="Any" aria-label="From row" value="${d.row_from ?? ""}"> to <input type="number" class="rw" id="edHi" min="0" step="1" placeholder="Any" aria-label="To row" value="${d.row_to ?? ""}"></div>
     <label>Highest price ₪ <input type="number" id="edMax" min="1" step="1" placeholder="Any" value="${d.max_price ?? ""}"></label>
     <label><input type="checkbox" id="edCart" ${d.carts ? "checked" : ""}> Also when someone lets go of seats in their cart</label>
     <label><input type="checkbox" id="edMail" ${d.email ? "checked" : ""}> Email me too, not only Discord</label>
@@ -757,6 +770,7 @@ function editor() {
   if ($("edArea")) $("edArea").onchange = e => { if (e.target.value) d.standing.add(e.target.value); e.target.value = ""; touched(); };
   $("edSec").onchange = e => { if (e.target.value) d.secs.add(e.target.value); e.target.value = ""; touched(); };
   $("edTog").onchange = e => { d.together = +e.target.value; edLive(); };
+  $("edLo").oninput = $("edHi").oninput = () => { d.row_from = rowNum($("edLo").value); d.row_to = rowNum($("edHi").value); touched(); };
   $("edMax").oninput = e => { d.max_price = e.target.value === "" ? null : +e.target.value; edLive(); };
   $("edCart").onchange = e => { d.carts = e.target.checked; }; $("edMail").onchange = e => { d.email = e.target.checked; };
   $("edList").onclick = e => { const b = e.target.closest("[data-l]"); if (!b) return; b.dataset.l === "seats" ? d.seats.clear() : d[b.dataset.l].delete(b.dataset.v); touched(); };
@@ -774,7 +788,7 @@ function edLive() {
   $("edSave").disabled = none; $("edNow").textContent = none ? "" : (only ? "" : `${num(n)} fitting seat${n === 1 ? " is" : "s are"} on sale now. `) + "You'll be pinged when new ones come, not for what's already there.";
 }
 async function saveAlert() {
-  const d = draft, map = cur, rule = {all: d.all, secs: [...d.secs], rows: [...d.rows].map(k => k.split(RK)), seats: [...d.seats], standing: [...d.standing], together: d.together, max_price: d.max_price, carts: d.carts};
+  const d = draft, map = cur, rule = {all: d.all, secs: [...d.secs], rows: [...d.rows].map(k => k.split(RK)), seats: [...d.seats], standing: [...d.standing], together: d.together, row_from: d.row_from, row_to: d.row_to, max_price: d.max_price, carts: d.carts};
   $("edSave").disabled = true; $("edErr").textContent = "";
   try { const j = await api("/api/seatmap/alert", {map, id: d.id, rule, email: d.email}); if (cur !== map) return; draft = null; cv.style.cursor = ""; tookAlerts(j); $("alMsg").textContent = "Saved. The alert is on."; }
   catch (e) { if ($("edErr")) { $("edErr").textContent = e.message; $("edSave").disabled = false; } }
