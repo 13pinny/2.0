@@ -71,7 +71,7 @@
   .time input { flex: 1; min-width: 80px; accent-color: var(--accent); }
   .time output { min-width: 118px; text-align: right; font-variant-numeric: tabular-nums; }
   #tip { position: fixed; z-index: 110; pointer-events: none; background: #24292f; color: #fff; font-size: 12px; padding: 7px 9px; border-radius: 6px; max-width: 280px; }
-  .tabs { display: flex; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  .tabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
   .side .body { max-height: min(74vh, 800px); overflow: auto; padding: 10px; }
   .filters { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }
   .act { display: block; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; padding: 7px 4px; background: none; }
@@ -105,8 +105,11 @@
   .card .rows { font-size: 12px; margin-top: 6px; max-height: 120px; overflow: auto; } .card .rows div { display: flex; justify-content: space-between; gap: 10px; }
   .card .go { margin-top: 8px; width: 100%; }
   .big { position: fixed; inset: 0; z-index: 100; border-radius: 0; display: flex; flex-direction: column; } .big .stage { flex: 1; height: auto; min-height: 0; }
+  .al { border-bottom: 1px solid var(--line); padding: 8px 2px; } .al .do { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; } .al .do button { padding: 3px 9px; font-size: 12px; }
+  .ed { display: grid; gap: 10px; } .ed label { display: flex; gap: 8px; align-items: center; } .ed select, .ed input[type=number] { border: 1px solid var(--line-2); background: var(--bg-2); border-radius: 6px; padding: 5px 8px; min-width: 0; }
+  .ed .picks { display: flex; flex-wrap: wrap; gap: 5px; max-height: 130px; overflow: auto; } .ed input[type=number] { width: 90px; } .warn { background: #fff8e5; border: 1px solid #ecd9a0; border-radius: 6px; padding: 7px 9px; margin-bottom: 8px; }
   .empty { padding: 34px 20px; text-align: center; margin-top: 12px; }
-  @media (max-width: 1000px) { .grid { grid-template-columns: minmax(0, 1fr); } .side .body { max-height: 420px; } }
+  @media (max-width: 1000px) { .grid { grid-template-columns: minmax(0, 1fr); } .side .body { max-height: 420px; } .side .body:has(#ed) { max-height: none; } }
   @media (max-width: 720px) { header, main { padding-left: 10px; padding-right: 10px; } .charts { grid-template-columns: minmax(0, 1fr); }
     .tile { flex: 1 1 100px; min-width: 0; padding: 6px 10px; } .tile .v { font-size: 17px; } .stage { height: 56vh; min-height: 320px; } }
 </style>
@@ -162,7 +165,7 @@
         </div>
       </div>
       <div class="panel side">
-        <div class="tabs"><button class="chip" data-tab="act">Activity</button><button class="chip" data-tab="sec">Sections</button><button class="chip" data-tab="sta" id="staTab">Standing and boxes</button></div>
+        <div class="tabs"><button class="chip" data-tab="act">Activity</button><button class="chip" data-tab="sec">Sections</button><button class="chip" data-tab="sta" id="staTab">Standing and boxes</button><button class="chip" data-tab="ale" id="aleTab">Alerts</button></div>
         <div class="body" id="side"></div>
       </div>
     </div>
@@ -206,6 +209,7 @@ let filt = new Set(["released", "sold", "co"]), shown = "", at = null, picked = 
 const AVAIL = [[100, "100+", "#075c38"], [50, "50+", "#0b8350"], [25, "25+", "#2fae74"], [10, "10+", "#6cc99c"], [1, "1+", "#a6dfc3"], [0, "None", "#d3d9e0"]];
 const PRICE = ["#84b9f3", "#519ced", "#257de0", "#1b64be", "#1757ac", "#0f4a96", "#0e3d7e"], DIM = "#e4e8ed";
 let sortBy = {k: "not", up: false}, together = 0, secSel = null, find = "", tiers = [], runs = [], fitMemo = {};
+let draft = null, pick = "sec", box = null, wantMemo = null; /* the alert being set up, what a click on the map picks, the box being drawn */
 let V = {k: 1, x: 0, y: 0}, B = null, size = 5, grid = null, bySec = {}, timer = null, raf = 0, sel = null, over = null;
 
 function store(k, v) { try { if (v === undefined) return localStorage.getItem("seatmap." + k); localStorage.setItem("seatmap." + k, v); } catch (e) { return null; } }
@@ -237,7 +241,7 @@ function drawList() {
   const list = maps.filter(m => !q || (m.name + " " + m.venue).toLowerCase().includes(q)).sort((a, b) => a.ended - b.ended);
   $("maps").innerHTML = !list.length && q ? '<span class="muted">No tracked show matches.</span>' : list.map(m => `<button data-id="${esc(m.id)}" aria-pressed="${m.id === cur}"><b dir="auto">${esc(m.name)}</b>
     <span>${m.starts_at ? fShort.format(new Date(m.starts_at)) : ""} · ${m.source === "tm" ? "Ticketmaster" : m.auto ? "Kupat, added automatically" : "Kupat"}</span>
-    <span class="${m.last_error && !m.line && !m.paused && !m.ended ? "bad" : ""}">${m.paused ? "Paused, not being read" : m.ended ? "Show over" : m.line ? "In Kupat's waiting line" : m.last_error ? "Last read failed" : !m.baseline_at ? "Loading the map…" : `${num(m.counts.A)} on sale · ${m.unknown ? num(m.counts.S) + " sold since added" : pct(m.released, m.seats) + " released"}`}</span></button>`).join("");
+    <span class="${m.last_error && !m.line && !m.paused && !m.ended ? "bad" : ""}">${m.paused ? "Paused, not being read" : m.ended ? "Show over" : m.line ? "In Kupat's waiting line" : m.last_error ? "Last read failed" : !m.baseline_at ? "Loading the map…" : `${num(m.counts.A)} on sale · ${m.unknown ? num(m.counts.S) + " sold since added" : pct(m.released, m.seats) + " released"}`}</span>${m.alerts ? `<span>🔔 ${m.alerts} alert${m.alerts > 1 ? "s" : ""} on</span>` : ""}</button>`).join("");
 }
 $("findMap").oninput = drawList;
 $("auto").onchange = async e => {
@@ -265,9 +269,9 @@ $("addForm").onsubmit = async e => {
 function resetDates() { $("dates").hidden = true; $("dates").innerHTML = ""; $("addBtn").textContent = "Track seats"; }
 $("url").oninput = () => { resetDates(); say(""); };
 $("maps").onclick = e => { const b = e.target.closest("button"); if (b) open(b.dataset.id); };
-$("pause").onclick = async () => { try { await api("/api/seatmap/action", {id: cur, action: D.paused ? "resume" : "pause"}); D.paused = !D.paused; D.last_error = D.line = null; head(); loadList(); } catch (e) { say(e.message, true); } };
+$("pause").onclick = async () => { try { await api("/api/seatmap/action", {id: cur, action: D.paused ? "resume" : "pause"}); D.paused = !D.paused; D.last_error = D.line = null; head(); side(); loadList(); } catch (e) { say(e.message, true); } };
 $("remove").onclick = async () => {
-  if (!confirm("Stop tracking this show and delete its seat history?")) return;
+  if (!confirm("Stop tracking this show and delete its seat history" + (D.alert_list.length ? " and its alerts?" : "?"))) return;
   try { await api("/api/seatmap/action", {id: cur, action: "remove"}); cur = null; D = null; $("view").hidden = true; history.replaceState(0, "", "/seatmap"); await loadList(); if (maps[0]) open(maps[0].id); } catch (e) { say(e.message, true); }
 };
 
@@ -280,7 +284,7 @@ const netSold = (c, i) => isIssued(i) ? 0 : (c[4] === "S") - (c[3] === "S");
 function soldSince(h) { const t = Date.now() - h * 36e5; let n = 0; for (const c of D.changes) if (+new Date(c[1]) >= t) for (const i of c[5]) n += netSold(c, i); return n; }
 async function open(id) {
   const seq = ++loadSeq; clearTimeout(timer); stop();
-  cur = id; at = null; picked = null; over = null; if (!D || D.id !== id) { sel = secSel = null; find = ""; hidden.clear(); } history.replaceState(0, "", "/seatmap?id=" + encodeURIComponent(id));
+  cur = id; at = null; picked = null; over = null; if (!D || D.id !== id) { sel = secSel = null; find = ""; hidden.clear(); if (draft) { draft = null; $("side").innerHTML = ""; } } history.replaceState(0, "", "/seatmap?id=" + encodeURIComponent(id));
   [...$("maps").children].forEach(b => b.setAttribute("aria-pressed", b.dataset.id === id));
   try {
     const j = await api("/api/seatmap/map?id=" + encodeURIComponent(id));
@@ -298,7 +302,7 @@ async function refresh() {
     const j = await api(`/api/seatmap/map?id=${encodeURIComponent(id)}&since=${last}`);
     if (seq !== loadSeq) return;
     if (j.seats_n !== D.layout.length - (D.state.match(/X/g) || []).length || (!D.baseline_at && j.baseline_at)) return open(id);
-    const add = j.changes, moved = (j.left || []).length !== (D.left || []).length, stand = JSON.stringify(j.standing) !== JSON.stringify(D.standing); delete j.changes; Object.assign(D, j); D.changes.push(...add);
+    const add = j.changes, moved = (j.left || []).length !== (D.left || []).length, stand = JSON.stringify([j.standing, j.alert_list, j.pings_off]) !== JSON.stringify([D.standing, D.alert_list, D.pings_off]); delete j.changes; Object.assign(D, j); D.changes.push(...add);
     if (at === null) shown = dress(D.state);
     head(); tiles(); if (moved && !add.length) charts(); if (add.length) { keys(); side(); charts(); draw(); card(); } else if (stand) side();
     loadList();
@@ -337,6 +341,7 @@ function tiles() {
 /* ---------- drawing ---------- */
 const cv = $("cv"), cx = cv.getContext("2d");
 function geometry() {
+  wantMemo = null;
   const L = D.layout; B = null; bySec = {}; grid = new Map();
   L.forEach((s, i) => {
     if (D.state[i] === "X") return; /* a spot in the hall template this show has no seat on */
@@ -419,13 +424,13 @@ function paint() {
     cx.fillStyle = "#e9edf2"; cx.strokeStyle = "#8b96a1"; cx.lineWidth = 1.5; cx.setLineDash([6, 4]); cx.beginPath(); s.kind === "round" ? cx.arc(x + sw / 2, y + sh / 2, sw / 2, 0, 7) : cx.roundRect(x, y, sw, sh, Math.min(10, sw / 4, sh / 4)); cx.fill(); cx.stroke(); cx.setLineDash([]);
     const long = Math.max(sw, sh), short = Math.min(sw, sh);
     if (long > 44 && short > 14) { cx.save(); cx.translate(x + sw / 2, y + sh / 2); if (tall) cx.rotate(-Math.PI / 2); cx.fillStyle = "#4b5661"; cx.textAlign = "center"; cx.textBaseline = "middle"; cx.font = "600 13px system-ui"; const two = short > 34 && long > 70; cx.fillText("Stage", 0, two ? -7 : 0); if (two) { cx.font = "11px system-ui"; cx.fillText("estimated", 0, 8); } cx.restore(); } }
-  const hot = picked && new Set(picked), ok = fits(), dots = [], any = shown.includes("A");
+  const hot = picked && new Set(picked), want = wanted(), wsec = want && new Set([...want].map(i => L[i][0])), ok = fits(), dots = [], any = shown.includes("A");
   if (mode === "section") {
     cx.save(); cx.translate(V.x, V.y); cx.scale(V.k, V.k); cx.lineJoin = cx.lineCap = "round"; cx.globalAlpha = hot ? .4 : 1;
     for (const [c, b] of Object.entries(bySec)) {
       b.n = b.i.reduce((q, i) => q + ok[i], 0); const k = bucket(b.n);
-      if (c === secSel) { cx.lineWidth = b.w + 5 / V.k; cx.strokeStyle = "#24292f"; cx.stroke(b.path); }
-      cx.lineWidth = b.w; cx.strokeStyle = hidden.has(k[1]) ? "#f0f2f5" : k[2]; cx.stroke(b.path);
+      if (c === secSel || wsec && wsec.has(c)) { cx.lineWidth = b.w + 5 / V.k; cx.strokeStyle = "#24292f"; cx.stroke(b.path); }
+      cx.lineWidth = b.w; cx.strokeStyle = hidden.has(k[1]) || wsec && !wsec.has(c) ? "#f0f2f5" : k[2]; cx.stroke(b.path);
     }
     cx.restore(); cx.globalAlpha = 1;
   } else for (let i = 0; i < L.length; i++) { /* a state that is switched off stays as a pale dot, so the room keeps its shape */
@@ -434,6 +439,7 @@ function paint() {
     let col = null, off = together && !ok[i];
     if (mode === "price") { const t = tierOf(i); off ||= hidden.has(t) || any && st !== "A"; col = t < 0 ? "#c4ccd5" : tiers[t].color; }
     else off ||= hidden.has(mode === "status" ? st : relOf(st));
+    if (want) { if (want.has(i)) { cx.fillStyle = "#24292f"; cx.beginPath(); cx.arc(x, y, r + Math.min(2, Math.max(.8, r * .3)), 0, 7); cx.fill(); } else off = true; }
     dots.push([off ? 0 : "UHISCPA".indexOf(st) + 1, x, y, st, off ? DIM : col]);
   }
   dots.sort((a, b) => a[0] - b[0]); cx.globalAlpha = hot ? .22 : 1;
@@ -445,6 +451,7 @@ function paint() {
     cx.lineWidth = i === sel ? 5 : 3; cx.strokeStyle = "#fff"; cx.beginPath(); cx.arc(x, y, q + 2, 0, 7); cx.stroke(); cx.lineWidth = i === sel ? 2.5 : 1.5; cx.strokeStyle = "#24292f"; cx.stroke(); }
   if (size * V.k > 24 && mode !== "section") { cx.fillStyle = "#fff"; cx.font = Math.min(12, size * V.k * .36) + "px system-ui"; cx.textAlign = "center"; cx.textBaseline = "middle";
     L.forEach((s, i) => { if (s[3] === null || !"ASC".includes(shown[i]) && !(shown[i] === "I" && mode !== "status") || shown[i] === "C" && mode === "status" || together && !ok[i] || mode === "price" && any && shown[i] !== "A" || hidden.has(mode === "price" ? tierOf(i) : mode === "status" ? shown[i] : relOf(shown[i]))) return; const x = s[3] * V.k + V.x, y = s[4] * V.k + V.y; if (x > 0 && y > 0 && x < w && y < h) cx.fillText(s[2], x, y); }); }
+  if (box) { const x = Math.min(box[0], box[2]), y = Math.min(box[1], box[3]), bw = Math.abs(box[2] - box[0]), bh = Math.abs(box[3] - box[1]); cx.fillStyle = "rgba(9,105,218,.12)"; cx.strokeStyle = "#0969da"; cx.lineWidth = 1.5; cx.fillRect(x, y, bw, bh); cx.strokeRect(x, y, bw, bh); }
   cx.font = "600 12px system-ui"; cx.textAlign = "center"; cx.textBaseline = "middle"; cx.lineWidth = 4; cx.lineJoin = "round";
   if (size * V.k < 16 || mode === "section") for (const [c, b] of Object.entries(bySec)) {
     if (b.x1 < b.x0 || Math.max(b.x1 - b.x0, b.y1 - b.y0) * V.k < 52) continue;
@@ -475,14 +482,18 @@ $("stage").addEventListener("wheel", e => {
   e.preventDefault(); if (!D) return; const r = cv.getBoundingClientRect(), dy = (e.deltaY || (e.shiftKey ? e.deltaX : 0)) * [1, 33, 100][e.deltaMode];
   $("tip").hidden = true; zoom(Math.exp(-Math.max(-150, Math.min(150, dy)) * (e.ctrlKey && Math.abs(dy) < 40 ? .012 : .0034)), e.clientX - r.left, e.clientY - r.top);
 }, {passive: false});
-cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); moved = 0; pinch = 0; };
-cv.onpointerup = cv.onpointercancel = e => { pts.delete(e.pointerId); pinch = 0; if (e.type === "pointerup" && moved < (e.pointerType === "touch" ? 12 : 5) && D) { const i = hit(e); $("tip").hidden = true; over = null; if (i === null) { picked = null; side(); } if (mode === "section") return openSec(i === null ? null : D.layout[i][0]); choose(i, e); } };
+cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); moved = 0; pinch = 0; const q = cv.getBoundingClientRect(), x = e.clientX - q.left, y = e.clientY - q.top; box = picking() && pick === "box" && pts.size === 1 ? [x, y, x, y] : null; };
+cv.onpointerup = cv.onpointercancel = e => { pts.delete(e.pointerId); pinch = 0;
+  if (box) { const b = box; box = null; draw(); if (e.type === "pointerup" && moved >= 8) return pickBox(b); }
+  if (picking()) { if (e.type === "pointerup" && moved < (e.pointerType === "touch" ? 12 : 5) && D) { $("tip").hidden = true; const i = hit(e); if (i !== null) pickSeat(i); } return; }
+  if (e.type === "pointerup" && moved < (e.pointerType === "touch" ? 12 : 5) && D) { const i = hit(e); $("tip").hidden = true; over = null; if (i === null) { picked = null; side(); } if (mode === "section") return openSec(i === null ? null : D.layout[i][0]); choose(i, e); } };
 cv.onpointermove = e => {
   if (!D) return; const p = pts.get(e.pointerId);
   if (!p && mode === "section") { const i = hit(e); cv.style.cursor = i === null ? "" : "pointer"; return secTip(e, i === null ? null : D.layout[i][0]); }
-  if (!p) { const i = hit(e); if (i !== over) { over = i; draw(); } cv.style.cursor = i === null ? "" : "pointer"; return i === sel && i !== null ? void ($("tip").hidden = true) : tip(e, i); }
+  if (!p) { const i = hit(e); if (i !== over) { over = i; draw(); } cv.style.cursor = picking() && pick === "box" ? "crosshair" : i === null ? "" : "pointer"; return i === sel && i !== null ? void ($("tip").hidden = true) : tip(e, i); }
   const dx = e.clientX - p[0], dy = e.clientY - p[1]; moved += Math.abs(dx) + Math.abs(dy); pts.set(e.pointerId, [e.clientX, e.clientY]); $("tip").hidden = true;
-  if (pts.size === 2) { const [a, b] = [...pts.values()], q = Math.hypot(a[0] - b[0], a[1] - b[1]), r = cv.getBoundingClientRect(); if (pinch) zoom(q / pinch, (a[0] + b[0]) / 2 - r.left, (a[1] + b[1]) / 2 - r.top); pinch = q; }
+  if (pts.size === 2) { box = null; const [a, b] = [...pts.values()], q = Math.hypot(a[0] - b[0], a[1] - b[1]), r = cv.getBoundingClientRect(); if (pinch) zoom(q / pinch, (a[0] + b[0]) / 2 - r.left, (a[1] + b[1]) / 2 - r.top); pinch = q; }
+  else if (box) { const r = cv.getBoundingClientRect(); box[2] = e.clientX - r.left; box[3] = e.clientY - r.top; draw(); }
   else { V.x += dx; V.y += dy; draw(); }
 };
 cv.onpointerleave = () => { $("tip").hidden = true; if (over !== null) { over = null; draw(); } };
@@ -530,7 +541,7 @@ function secCard(c) {
   el.innerHTML = `<button class="x" data-s="x" aria-label="Close section details">×</button><b dir="auto">${esc(secName(c))}</b>${num(n.A)} of ${num(b.i.length)} seats on sale
     <div class="rows">${n.C ? line("In carts", num(n.C)) : ""}${line(unk ? "Sold since added" : "Sold", num(n.S))}${n.I ? line("Ticket issued", num(n.I)) : ""}${unk ? line("Unknown", num(n.U)) : ""}${n.H + n.P || !unk ? line("Not released", num(n.H + n.P)) : ""}</div>
     ${n.A ? `<div class="rows"><strong>${together ? "On sale, " + (together === 1 ? "singles" : together + "+ together") : "On sale by price"}</strong>${Object.entries(by).sort((x, y) => +x[0].split("|").pop() - +y[0].split("|").pop()).map(([k, v]) => { const q = k.lastIndexOf("|"), p = k.slice(q + 1); return line(`<bdi>${esc(k.slice(0, q))}</bdi> ${p ? "₪" + num(p) : "No price listed"}`, num(v)); }).join("") || line("None", 0)}</div>` : ""}
-    ${mode === "section" ? `<button class="go" data-s="seats">Show the seats</button>` : ""}`;
+    ${mode === "section" ? `<button class="go" data-s="seats">Show the seats</button>` : ""}<button class="go" data-s="alert">🔔 Alert me about this section</button>`;
   el.hidden = false;
 }
 function card() {
@@ -540,10 +551,10 @@ function card() {
   const log = D.changes.filter(q => +new Date(q[1]) <= lim && q[5].includes(sel)).reverse(), was = document.activeElement?.dataset?.s;
   c.innerHTML = `<button class="x" data-s="x" aria-label="Close seat details">×</button><b dir="auto">${esc(secName(s[0]))}</b>Row ${esc(s[1])} · ${esc(seatNo(s))}${pr ? " · ₪" + num(pr) : ""}<br><span class="dot" style="background:${ST[st].color}"></span>${ST[st].name}${tag && st !== "A" ? " · " + tag : ""}
     <div class="log">${log.length ? log.map(q => `${when(q[1])} ${KIND[kindOf(q, sel)][0].toLowerCase()}`).join("<br>") + "<br>" : ""}${D.baseline_at && ST[D.baseline[sel]] ? `${when(D.baseline_at)} tracking began: ${ST[D.baseline[sel]].name.toLowerCase()}` : ""}</div>
-    <div class="step">${[["l", "←", "left"], ["r", "→", "right"], ["u", "↑", "up"], ["d", "↓", "down"]].map(([k, a, n]) => `<button data-s="${k}" aria-label="Next seat ${n}" ${step(k) === null ? "disabled" : ""}>${a}</button>`).join("")}</div>`;
+    <div class="step">${[["l", "←", "left"], ["r", "→", "right"], ["u", "↑", "up"], ["d", "↓", "down"]].map(([k, a, n]) => `<button data-s="${k}" aria-label="Next seat ${n}" ${step(k) === null ? "disabled" : ""}>${a}</button>`).join("")}</div><button class="go" data-s="alert">🔔 Alert me about this seat</button>`;
   c.hidden = false; if (was) c.querySelector(`[data-s="${was}"]`)?.focus();
 }
-$("card").onclick = e => { const k = e.target.dataset.s; if (!k) return; if (k === "x") { choose(null); cv.focus(); } else if (k === "seats") { const c = secSel; setMode("status"); openSec(c, true); } else choose(step(k) ?? sel); };
+$("card").onclick = e => { const k = e.target.dataset.s; if (!k) return; if (k === "x") { choose(null); cv.focus(); } else if (k === "alert") { secSel !== null ? startAlert({secs: [secSel]}) : startAlert({seats: [sel]}); } else if (k === "seats") { const c = secSel; setMode("status"); openSec(c, true); } else choose(step(k) ?? sel); };
 function tip(e, i) {
   const t = $("tip"); if (i === null || e.pointerType === "touch") { t.hidden = true; return; }
   const s = D.layout[i], st = shown[i], tag = at === null && D.source === "tm" ? TAGS[D.tag_names[D.tags[i]]] : "", pr = price(i);
@@ -596,7 +607,7 @@ $("play").onclick = () => {
 };
 
 /* ---------- side panel ---------- */
-document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { tab = b.dataset.tab; side(); });
+document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { tab = b.dataset.tab; side(); draw(); });
 function range(v) { const n = v.map(Number); if (n.some(isNaN)) return [...new Set(v)].join(", "); n.sort((a, b) => a - b); const o = []; for (const x of n) { const l = o[o.length - 1]; if (l && x === l[1] + 1) l[1] = x; else if (!l || x !== l[1]) o.push([x, x]); } return o.map(p => p[0] === p[1] ? p[0] : p[0] + "–" + p[1]).join(", "); }
 function place(idx) {
   const secs = {}; for (const i of idx) { const s = D.layout[i]; ((secs[s[0]] ||= {})[s[1]] ||= []).push(s[2]); }
@@ -609,7 +620,8 @@ function place(idx) {
 function side() {
   document.querySelectorAll("[data-tab]").forEach(b => b.setAttribute("aria-pressed", b.dataset.tab === tab));
   $("staTab").hidden = !D.standing.length; if (tab === "sta" && !D.standing.length) tab = "act";
-  ({act: activity, sec: sections, sta: standing})[tab]();
+  const on = (D.alert_list || []).filter(a => a.active).length; $("aleTab").textContent = "🔔 Alerts" + (on ? " " + on : "");
+  ({act: activity, sec: sections, sta: standing, ale: alerts})[tab]();
 }
 function activity() {
   const kinds = new Set(FILTERS.filter(f => filt.has(f[0])).flatMap(f => f[2])), sums = {}, rows = [];
@@ -657,6 +669,115 @@ function standing() {
   const day = g => { const s = ((D.floor || {})[g.block] || []).filter(p => p[1] !== null), t = Date.now() - 864e5; if (g.gone == null || !s.length) return ""; const from = s.filter(p => +new Date(p[0]) <= t).pop() || s[0], n = g.gone - from[1]; return `<br><span class="muted">${n > 0 ? "+" : ""}${num(n)} ${+new Date(from[0]) <= t ? "in 24h" : "since added"}</span>`; };
   $("side").innerHTML = `<table><thead><tr><th>Area</th><th>Gone</th><th>Left</th></tr></thead><tbody>${D.standing.map(g => `<tr><td dir="auto">${esc(g.name)}</td><td>${g.gone == null ? "?" : num(g.gone)}${day(g)}</td><td>${left(g)}</td></tr>`).join("")}</tbody></table>${D.floor_left != null && D.standing.length > 1 ? `<p><b>${num(D.floor_left)}</b> tickets left in these areas together.</p>` : ""}<div id="floors"></div><p class="muted">Kupat numbers standing spots and offers the lowest free ones, so the spots below those are gone: sold, in a cart or held back. It doesn't say which.${D.standing.some(g => g.left && g.gone == null) ? " “?” means this area's spots aren't listed in order, so that can't be told." : ""}${D.standing.some(g => g.window && g.most !== g.left) ? " It shows only a few tickets per area, so what's left is worked out from the show's total and can't always be split between areas." : ""}${D.standing.some(g => !g.left) ? " “None” means sold out or taken off sale." : ""}</p>`;
   for (const g of D.standing) floorChart(g);
+}
+/* ---------- alerts ---------- */
+const picking = () => !!draft && tab === "ale", RK = "\u0001", LISTS = ["secs", "rows", "seats", "standing"];
+/* seats the alert being set up covers, null when there is nothing to show on the map */
+function wanted() {
+  if (!picking() || draft.all || !D) return null;
+  if (!wantMemo) { wantMemo = covered(draft); }
+  return wantMemo.size ? wantMemo : null;
+}
+function covered(d) {
+  const out = new Set(); if (d.all) { for (let i = 0; i < D.layout.length; i++) out.add(i); return out; }
+  for (const c of d.secs) for (const i of (bySec[c] || {i: []}).i) out.add(i);
+  for (const k of d.rows) { const [c, r] = k.split(RK); for (const i of (bySec[c] || {i: []}).i) if (D.layout[i][1] === r) out.add(i); }
+  for (const i of d.seats) out.add(i); return out;
+}
+/* seats on sale right now that fit */
+function matches(d) {
+  const set = covered(d), n = +d.together || 1, max = +d.max_price || 0, st = D.state, out = [];
+  const fine = i => set.has(i) && !(max && +price(i) > max);
+  if (n < 2) { for (const i of set) if (st[i] === "A" && fine(i)) out.push(i); return out; }
+  for (const run of runs) for (let a = 0; a < run.length; a++) { if (st[run[a]] !== "A") continue; let z = a; while (z < run.length && st[run[z]] === "A") z++; if (z - a >= n) for (let k = a; k < z; k++) if (fine(run[k])) out.push(run[k]); a = z; }
+  return out;
+}
+const sets = r => ({...r, secs: new Set(r.secs), rows: new Set((r.rows || []).map(x => x.join(RK))), seats: new Set(r.seats), standing: new Set(r.standing)});
+const newDraft = () => ({all: false, ...sets({}), together: 1, max_price: null, carts: true, email: false});
+function startAlert(add) {
+  if (!draft) draft = newDraft(); wantMemo = null;
+  if (add) { draft.all = false; for (const k in add) for (const v of add[k]) draft[k].add(v); if (add.seats) pick = "seat"; }
+  tab = "ale"; sel = secSel = picked = null; if (at !== null) { stop(); goto(null); } card(); $("side").innerHTML = ""; side(); draw();
+  if (add && innerWidth <= 1000) $("side").scrollIntoView({block: "nearest", behavior: "smooth"});
+}
+function touched() { wantMemo = null; edLive(); draw(); }
+function flip(set, v) { set.has(v) ? set.delete(v) : set.add(v); }
+function pickSeat(i) {
+  const s = D.layout[i]; draft.all = false;
+  if (pick === "sec" || mode === "section") flip(draft.secs, s[0]); else if (pick === "row") flip(draft.rows, s[0] + RK + s[1]); else flip(draft.seats, i);
+  touched();
+}
+function pickBox(b) {
+  const x0 = (Math.min(b[0], b[2]) - V.x) / V.k, x1 = (Math.max(b[0], b[2]) - V.x) / V.k, y0 = (Math.min(b[1], b[3]) - V.y) / V.k, y1 = (Math.max(b[1], b[3]) - V.y) / V.k, got = [];
+  D.layout.forEach((s, i) => { if (s[3] !== null && D.state[i] !== "X" && s[3] >= x0 && s[3] <= x1 && s[4] >= y0 && s[4] <= y1) got.push(i); });
+  if (!got.length) return; const off = got.every(i => draft.seats.has(i)); draft.all = false; for (const i of got) off ? draft.seats.delete(i) : draft.seats.add(i); touched();
+}
+const floors = () => D.areas || [];
+function alerts() {
+  if (draft) return $("ed") ? edLive() : editor();
+  const L = D.alert_list || [], warn = t => `<div class="warn">${t}</div>`;
+  $("side").innerHTML = (L.length && D.paused ? warn("This map is paused, so its alerts aren't running. Click Resume above.") : "") + (L.length && D.ended ? warn("This show is over, so its alerts have stopped.") : "") +
+    (D.pings_off ? warn(`Kartis pings are ${D.pings_off === "paused" ? "paused" : "muted"} for everything, so no alert is sent until you turn them back on in <a href="/watchers">Watchers</a>.`) : "") +
+    (D.watched ? warn(`The older drop checker also pings for this show, so you may get two pings. You can remove it in <a href="/watchers">Watchers</a>.`) : "") +
+    `<button class="primary" id="newAl" ${D.layout.length || floors().length ? "" : "disabled"}>New alert</button> <span class="muted">Get a ping when seats you want come on sale.</span>` +
+    L.map(a => { const n = matches(sets(a.rule)).length; return `<div class="al" data-id="${esc(a.id)}"><b dir="auto">${esc(a.text)}</b><div class="muted">${a.active ? "On" : "Off"} · ${num(n)} seat${n === 1 ? "" : "s"} on sale now${a.last_ping_at ? ` · last ping ${when(a.last_ping_at)}: <bdi>${esc(a.last_text)}</bdi>` : a.active ? " · no ping yet" : ""}${a.email ? " · email too" : ""}</div>${a.last_error ? `<div class="err">Last ping failed: ${esc(a.last_error)}</div>` : ""}
+      <div class="do">${n ? `<button data-a="show">Show seats</button>` : ""}<button data-a="edit">Edit</button><button data-a="${a.active ? "off" : "on"}">${a.active ? "Turn off" : "Turn on"}</button><button data-a="test">Send a test</button><button data-a="remove" class="danger">Remove</button></div></div>`; }).join("") +
+    `<p class="muted" id="alMsg" role="status"></p>`;
+  $("newAl").onclick = () => startAlert();
+  $("side").querySelectorAll(".al button").forEach(b => b.onclick = () => alertDo(b.closest(".al").dataset.id, b.dataset.a, b));
+}
+async function alertDo(id, a, b) {
+  const x = D.alert_list.find(q => q.id === id); if (!x) return;
+  if (a === "show") { const m = matches(sets(x.rule)); if (m.length) focus(m); return; }
+  if (a === "edit") { draft = {...sets(x.rule), id, email: !!x.email}; return startAlert(); }
+  if (a === "remove" && !confirm("Remove this alert?")) return;
+  b.disabled = true; const map = cur;
+  try { const j = await api("/api/seatmap/alert", {id, action: a}); if (cur !== map) return; tookAlerts(j); if (a === "test") $("alMsg").textContent = "Test sent. Look for it in the show's Discord channel."; }
+  catch (e) { b.disabled = false; $("alMsg").textContent = e.message; $("alMsg").className = "err"; }
+}
+function tookAlerts(j) { D.alert_list = j.alert_list || []; D.alerts = j.alerts; D.pings_off = j.pings_off; side(); draw(); loadList(); }
+function editor() {
+  const d = draft, areas = floors(), opt = (v, t, on) => `<option value="${esc(v)}" ${on ? "selected" : ""}>${t}</option>`;
+  $("side").innerHTML = `<div class="ed" id="ed"><b>${d.id ? "Edit alert" : "New alert"}</b>
+    <span class="seg" role="group" aria-label="Which seats"><button data-all="0">Places I pick</button><button data-all="1">Anywhere</button></span>
+    <div id="edPick" class="ed"><div>A click on the map picks a:</div><span class="seg" role="group" aria-label="What a click picks">${[["sec", "Section"], ["row", "Row"], ["seat", "Seat"], ["box", "Draw a box"]].map(([k, n]) => `<button data-pick="${k}">${n}</button>`).join("")}</span>
+      <select id="edSec" aria-label="Add a section by name"><option value="">Or add a section by name…</option>${Object.keys(bySec).sort((a, b) => secName(a).localeCompare(secName(b), "he", {numeric: true})).map(c => opt(c, esc(secName(c)))).join("")}</select>
+      ${areas.length ? `<select id="edArea" aria-label="Add a standing area or box"><option value="">Or add a standing area or box…</option>${areas.map(g => opt(g.block, esc(g.name))).join("")}</select>` : ""}
+      <div class="picks" id="edList"></div></div>
+    <label>Seats together <select id="edTog">${[1, 2, 3, 4, 5, 6, 8, 10].map(n => opt(n, n === 1 ? "Any, singles too" : n + " or more", +d.together === n)).join("")}</select></label>
+    <label>Highest price ₪ <input type="number" id="edMax" min="1" step="1" placeholder="Any" value="${d.max_price ?? ""}"></label>
+    <label><input type="checkbox" id="edCart" ${d.carts ? "checked" : ""}> Also when someone lets go of seats in their cart</label>
+    <label><input type="checkbox" id="edMail" ${d.email ? "checked" : ""}> Email me too, not only Discord</label>
+    ${areas.length ? `<div class="muted">Standing areas and boxes ping when they come back on sale, or when about 20 or more tickets are added at once.</div>` : ""}
+    <div id="edNow" class="muted" role="status"></div>
+    <div><button class="primary" id="edSave">Save alert</button> <button id="edCancel">Cancel</button></div><div class="err" id="edErr" role="alert"></div></div>`;
+  const box = $("ed");
+  box.querySelectorAll("[data-all]").forEach(b => b.onclick = () => { d.all = b.dataset.all === "1"; touched(); });
+  box.querySelectorAll("[data-pick]").forEach(b => b.onclick = () => { pick = b.dataset.pick; if (mode === "section" && pick !== "sec") setMode("status"); edLive(); });
+  if ($("edArea")) $("edArea").onchange = e => { if (e.target.value) d.standing.add(e.target.value); e.target.value = ""; touched(); };
+  $("edSec").onchange = e => { if (e.target.value) d.secs.add(e.target.value); e.target.value = ""; touched(); };
+  $("edTog").onchange = e => { d.together = +e.target.value; edLive(); };
+  $("edMax").oninput = e => { d.max_price = e.target.value === "" ? null : +e.target.value; edLive(); };
+  $("edCart").onchange = e => { d.carts = e.target.checked; }; $("edMail").onchange = e => { d.email = e.target.checked; };
+  $("edList").onclick = e => { const b = e.target.closest("[data-l]"); if (!b) return; b.dataset.l === "seats" ? d.seats.clear() : d[b.dataset.l].delete(b.dataset.v); touched(); };
+  $("edCancel").onclick = () => { draft = null; side(); draw(); };
+  $("edSave").onclick = saveAlert; edLive();
+}
+function edLive() {
+  const d = draft; if (!$("ed")) return;
+  document.querySelectorAll("#ed [data-all]").forEach(b => b.setAttribute("aria-pressed", (b.dataset.all === "1") === d.all));
+  document.querySelectorAll("#ed [data-pick]").forEach(b => b.setAttribute("aria-pressed", b.dataset.pick === (mode === "section" ? "sec" : pick)));
+  $("edPick").hidden = d.all; cv.style.cursor = pick === "box" && !d.all ? "crosshair" : "";
+  const chip = (l, v, t, more = "") => `<button class="chip" data-l="${l}" data-v="${esc(v)}" aria-label="Remove ${esc(t + more)}"><bdi>${esc(t)}</bdi>${esc(more)} ×</button>`;
+  $("edList").innerHTML = [...d.secs].map(c => chip("secs", c, secName(c))).join("") + [...d.rows].map(k => { const [c, r] = k.split(RK); return chip("rows", k, secName(c), ` row ${r}`); }).join("") + [...d.standing].map(c => chip("standing", c, (floors().find(g => g.block === c) || {name: c}).name)).join("") + (d.seats.size ? chip("seats", "", `${num(d.seats.size)} picked seat${d.seats.size > 1 ? "s" : ""}`) : "") || `<span class="muted">Nothing picked yet.</span>`;
+  const none = !d.all && LISTS.every(k => !d[k].size), n = none ? 0 : matches(d).length, only = !d.all && d.standing.size && !d.secs.size && !d.rows.size && !d.seats.size;
+  $("edSave").disabled = none; $("edNow").textContent = none ? "" : (only ? "" : `${num(n)} fitting seat${n === 1 ? " is" : "s are"} on sale now. `) + "You'll be pinged when new ones come, not for what's already there.";
+}
+async function saveAlert() {
+  const d = draft, map = cur, rule = {all: d.all, secs: [...d.secs], rows: [...d.rows].map(k => k.split(RK)), seats: [...d.seats], standing: [...d.standing], together: d.together, max_price: d.max_price, carts: d.carts};
+  $("edSave").disabled = true; $("edErr").textContent = "";
+  try { const j = await api("/api/seatmap/alert", {map, id: d.id, rule, email: d.email}); if (cur !== map) return; draft = null; cv.style.cursor = ""; tookAlerts(j); $("alMsg").textContent = "Saved. The alert is on."; }
+  catch (e) { if ($("edErr")) { $("edErr").textContent = e.message; $("edSave").disabled = false; } }
 }
 function floorChart(g) {
   const S = ((D.floor || {})[g.block] || []).filter(p => p[1] !== null).map(p => ({t: +new Date(p[0]), v: p[1]})); if (S.length < 2) return;

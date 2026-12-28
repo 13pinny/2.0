@@ -8903,6 +8903,44 @@ def api_seatmap_action():
     return jsonify({"ok": True}) if ok else (jsonify({"error": "That map isn't tracked"}), 404)
 
 
+@app.route("/api/seatmap/alert", methods=["POST"])
+def api_seatmap_alert():
+    """Seat alerts (seatmap_alerts.py). {map, rule, email, id?} saves one;
+    {id, action: on|off|remove|test} acts on one. Answers with the map's list."""
+    from flask import request
+    body = request.get_json(silent=True) or {}
+    action, aid = body.get("action"), body.get("id")
+    if action in ("on", "off", "remove", "test"):
+        a = db.seatmap_alert(aid or "")
+        if not a:
+            return jsonify({"error": "That alert is gone"}), 404
+        mid = a["map_id"]
+        if action == "test":
+            res = seatmap.seatmap_alerts.test(aid)
+            if not (res or "").startswith("ok"):
+                return jsonify({"error": f"The test didn't go through: {res}"}), 502
+        elif action == "remove":
+            db.seatmap_alert_remove(aid)
+        else:
+            db.seatmap_alert_set_active(aid, action == "on")
+    elif action:
+        return jsonify({"error": "action must be on, off, remove or test"}), 400
+    else:
+        mid = body.get("map") or ""
+        row = db.seatmap_get(mid)
+        if not row:
+            return jsonify({"error": "That map isn't tracked"}), 404
+        try:
+            aid = seatmap.seatmap_alerts.save(row, body.get("rule"), body.get("email"), aid)
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+        if not aid:
+            return jsonify({"error": "That alert is gone"}), 404
+    row = db.seatmap_get(mid)
+    return jsonify({"id": aid, "alerts": row["alerts"] if row else 0,
+                    **(seatmap.seatmap_alerts.for_page(row) if row else {})})
+
+
 @app.route("/events")
 def events_page():
     return render_template("events.html")

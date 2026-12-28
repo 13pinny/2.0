@@ -1410,6 +1410,19 @@ CREATE TABLE IF NOT EXISTS seatmap_floor (
     hi INTEGER,
     PRIMARY KEY (map_id, block, at)
 ) WITHOUT ROWID;
+-- Seat alerts on a map (seatmap_alerts.py). rule_json: see its docstring.
+CREATE TABLE IF NOT EXISTS seatmap_alerts (
+    id TEXT PRIMARY KEY,
+    map_id TEXT NOT NULL,
+    rule_json TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    email INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    pings INTEGER NOT NULL DEFAULT 0,
+    last_ping_at TEXT,
+    last_text TEXT,
+    last_error TEXT
+);
 CREATE TABLE IF NOT EXISTS seatmap_counts (
     map_id TEXT NOT NULL,
     at TEXT NOT NULL,
@@ -5810,6 +5823,11 @@ def email_purchase_set_price(pid, price_each, total, ticket_type=None):
 
 # --- live seat maps (seatmap.py -> /seatmap) --------------------------------
 
+# Alerts switched on for a map, as a column of the map's own row.
+_SEATMAP_ALERTS = ("(SELECT COUNT(*) FROM seatmap_alerts a "
+                   "WHERE a.map_id = seatmaps.id AND a.active = 1) AS alerts")
+
+
 def _seatmap_row(r, full=False):
     d = dict(r)
     d["counts"] = json.loads(d.pop("counts_json", None) or "{}")
@@ -5847,16 +5865,16 @@ def seatmap_add_auto(mid, d, now_iso):
 def seatmap_list():
     with connect() as conn:
         rows = conn.execute(
-            """SELECT id, source, event_code, perf_code, name, venue, starts_at, paused,
+            f"""SELECT id, source, event_code, perf_code, name, venue, starts_at, paused,
                       added_at, baseline_at, last_ok_at, last_error, last_error_at,
-                      counts_json, meta_json, auto, sale_opened_at
+                      counts_json, meta_json, auto, sale_opened_at, {_SEATMAP_ALERTS}
                FROM seatmaps ORDER BY starts_at IS NULL, starts_at, id""").fetchall()
     return [_seatmap_row(r) for r in rows]
 
 
 def seatmap_get(mid):
     with connect() as conn:
-        r = conn.execute("SELECT * FROM seatmaps WHERE id = ?", (mid,)).fetchone()
+        r = conn.execute(f"SELECT *, {_SEATMAP_ALERTS} FROM seatmaps WHERE id = ?", (mid,)).fetchone()
     return _seatmap_row(r, full=True) if r else None
 
 
@@ -6026,4 +6044,64 @@ def seatmap_remove(mid):
         conn.execute("DELETE FROM seatmap_counts WHERE map_id = ?", (mid,))
         conn.execute("DELETE FROM seatmap_floor WHERE map_id = ?", (mid,))
         conn.execute("DELETE FROM seatmap_left WHERE map_id = ?", (mid,))
+        conn.execute("DELETE FROM tm_seat_cooldown WHERE watcher_id IN "
+                     "(SELECT id FROM seatmap_alerts WHERE map_id = ?)", (mid,))
+        conn.execute("DELETE FROM seatmap_alerts WHERE map_id = ?", (mid,))
         return conn.execute("DELETE FROM seatmaps WHERE id = ?", (mid,)).rowcount
+
+
+def _seatmap_alert(r):
+    d = dict(r)
+    d["rule"] = json.loads(d.pop("rule_json"))
+    return d
+
+
+def seatmap_alerts(mid):
+    with connect() as conn:
+        rows = conn.execute("SELECT * FROM seatmap_alerts WHERE map_id = ? ORDER BY created_at, id",
+                            (mid,)).fetchall()
+    return [_seatmap_alert(r) for r in rows]
+
+
+def seatmap_alert(aid):
+    with connect() as conn:
+        r = conn.execute("SELECT * FROM seatmap_alerts WHERE id = ?", (aid,)).fetchone()
+    return _seatmap_alert(r) if r else None
+
+
+def seatmap_alert_put(aid, mid, rule, email, now_iso):
+    """New alert, or a new rule for one of this map's. Saving switches it on.
+    Returns its id, None when that alert is gone."""
+    vals = (json.dumps(rule, ensure_ascii=False), int(email))
+    with connect() as conn:
+        if aid:
+            n = conn.execute("UPDATE seatmap_alerts SET rule_json = ?, email = ?, active = 1, last_error = NULL "
+                             "WHERE id = ? AND map_id = ?", (*vals, aid, mid)).rowcount
+            return aid if n else None
+        aid = "sma-" + uuid.uuid4().hex[:12]
+        conn.execute("INSERT INTO seatmap_alerts (id, map_id, rule_json, email, created_at) "
+                     "VALUES (?, ?, ?, ?, ?)", (aid, mid, *vals, now_iso))
+    return aid
+
+
+def seatmap_alert_set_active(aid, on):
+    with connect() as conn:
+        return conn.execute("UPDATE seatmap_alerts SET active = ?, last_error = NULL WHERE id = ?",
+                            (int(on), aid)).rowcount
+
+
+def seatmap_alert_remove(aid):
+    with connect() as conn:
+        conn.execute("DELETE FROM tm_seat_cooldown WHERE watcher_id = ?", (aid,))
+        return conn.execute("DELETE FROM seatmap_alerts WHERE id = ?", (aid,)).rowcount
+
+
+def seatmap_alert_sent(aid, now_iso, text):
+    with connect() as conn:
+        conn.execute("UPDATE seatmap_alerts SET pings = pings + 1, last_ping_at = ?, last_text = ?, "
+                     "last_error = NULL WHERE id = ?", (now_iso, text, aid))
+
+
+def seatmap_alert_failed(aid, error):
+    with connect() as conn:
+        conn.execute("UPDATE seatmap_alerts SET last_error = ? WHERE id = ?", (error, aid))

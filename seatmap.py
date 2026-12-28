@@ -64,6 +64,9 @@ wait in it: kupat.BrowserSession keeps our place between reads and raises
 KupatLine until it is our turn. Never look for a way around it. Meanwhile the
 public list of shows still says what share of the house is left (record_left).
 
+ALERTS on a map ping when seats somebody picked come on sale: seatmap_alerts.py,
+called at the end of check(). Nothing else here sends anything.
+
 CLI:  python seatmap.py --add "<url>" | --list | --tick [tm|kupat] | --remove <id>
 """
 import concurrent.futures as cf
@@ -83,6 +86,7 @@ from zoneinfo import ZoneInfo
 
 import db
 import kupat
+import seatmap_alerts
 import seatmap_shape
 import ticketmaster as tm
 
@@ -334,10 +338,13 @@ def auto_wait(row, now):
     if in_line(row):
         return 0                    # our place is only kept, and our turn only taken, by going back
     if row["last_error"]:
-        return 120 if near or not row["baseline_at"] else AUTO_WAIT["error"]
+        return 120 if near or not row["baseline_at"] or row.get("alerts") else AUTO_WAIT["error"]
     if near or not row["baseline_at"]:
         return 0
-    return AUTO_WAIT.get(row["meta"].get("status"), AUTO_EVERY)
+    wait = AUTO_WAIT.get(row["meta"].get("status"), AUTO_EVERY)
+    if row.get("alerts"):           # somebody is waiting for a seat
+        return min(wait, 300) if row["meta"].get("status") == "not_yet" else 0
+    return wait
 
 
 def auto_due(rows, now):
@@ -903,6 +910,7 @@ def _check_kupat(row, now, session):
     meta = {**row["meta"], "name": (pres.get("featureName") or "").strip(),
             "venue": (pres.get("venueName") or "").strip(), "prices": prices,
             "blocks": {c: {"name": s["name"]} for c, s in sections.items()},
+            "unseated": [c for c, s in sections.items() if not s.get("seated")],
             "status": "soldout" if pres.get("soldout") else ("not_yet" if unopened else "onsale"),
             "avail": avail, "sale_start": _iso(start) if start else None,
             "floor_left": None if avail is None else max(0, avail - len(live))}
@@ -945,6 +953,11 @@ def check(row, session=None):
     db.seatmap_store(row, layout, state, changes, pend, tags, meta, counts, _iso(now),
                      opened=opened, counts_min_seconds=COUNTS_MIN_SECONDS,
                      floor=[f for f in meta.get("standing") or [] if "most" in f])
+    try:
+        seatmap_alerts.after_read(row, layout, state, changes, tags, meta,
+                                  _near(row["id"], layout) if row.get("alerts") else {}, _iso(now))
+    except Exception as e:                              # the read itself is fine
+        print(f"[seatmap] {row['id']} alerts: {type(e).__name__}: {e}")
     return len(changes)
 
 
@@ -958,12 +971,14 @@ def reset_lock(source):
 
 
 def due(source):
-    """Map ids to read now: (hand-added, automatic)."""
+    """Map ids to read now: (hand-added or with an alert, other automatic)."""
     now = _now()
     cutoff = _iso(now - KEEP_AFTER_SHOW)
     rows = [r for r in db.seatmap_list() if r["source"] == source and not r["paused"]
             and not (r["starts_at"] and r["starts_at"] < cutoff)]
-    return [r["id"] for r in rows if not r["auto"]], auto_due([r for r in rows if r["auto"]], now)
+    first = [r["id"] for r in rows if not r["auto"]]
+    first += auto_due([r for r in rows if r["auto"] and r["alerts"]], now)
+    return first, auto_due([r for r in rows if r["auto"] and not r["alerts"]], now)
 
 
 def tick(source, only=None):
@@ -1024,7 +1039,7 @@ def summary(row, changes_since=None):
     issued = c.get("I", 0)                              # already inside S
     seats = sum(c.values()) - issued
     out = {k: row[k] for k in ("id", "source", "event_code", "perf_code", "starts_at", "paused",
-                               "added_at", "baseline_at", "last_ok_at", "last_error", "last_error_at", "auto")}
+                               "added_at", "baseline_at", "last_ok_at", "last_error", "last_error_at", "auto", "alerts")}
     meta = row["meta"]
     out.update(name=meta.get("name") or row["name"], venue=meta.get("venue") or row["venue"],
                url=page_url(row), status=meta.get("status"), counts=c, seats=seats,
@@ -1072,6 +1087,7 @@ def detail(mid):
     names = sorted(set(tags))
     pos = {t: i for i, t in enumerate(names)}
     layout, stage, bent = _shaped(row)
+    out.update(seatmap_alerts.for_page(row))
     out.update(layout=layout, stage=stage, bent=bent, state=row["state"] or "",
                baseline=row["baseline"] or "", tag_names=names, tags=[pos[t] for t in tags],
                blocks=m.get("blocks") or {}, prices=m.get("prices") or {},
@@ -1095,7 +1111,7 @@ def updates(mid, since):
         names = sorted(set(row["tags"] or []))
         pos = {t: i for i, t in enumerate(names)}
         extra = {"tag_names": names, "tags": [pos[t] for t in row["tags"] or []]}
-    return {**summary(row), **extra, "seats_n": len(row["layout"]) - (row["state"] or "").count("X"), "state": row["state"] or "",
+    return {**summary(row), **extra, **seatmap_alerts.for_page(row), "seats_n": len(row["layout"]) - (row["state"] or "").count("X"), "state": row["state"] or "",
             "changes": changes, "sold": windows(mid),
             "standing": row["meta"].get("standing") or [], "avail": row["meta"].get("avail"),
             "floor_left": row["meta"].get("floor_left"), "floor": db.seatmap_floor(mid),
