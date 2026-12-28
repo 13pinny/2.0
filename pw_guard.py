@@ -26,6 +26,16 @@ install() wraps `_sync` so a call on a dead driver raises a normal
 exception, which the jobs already handle (status `error`, lock released,
 next tick starts a fresh driver). Idempotent; a no-op if patchright isn't
 installed or its internals moved.
+
+The wrapper copies the library's `_sync` body, so it has to match the version
+installed. Three shapes exist:
+  * up to 1.61: `__pw_stack__` is `inspect.stack(0)`.
+  * 1.62 - 1.63: `__pw_stack__` is `_capture_stack_trace()`, a dict. Handing
+    these an inspect.stack list fails every call, browser launch included,
+    with "TypeError: list indices must be integers or slices, not str".
+  * 1.64 on: the library checks for the dead fiber itself (`wait_for_future`)
+    and raises TargetClosedError, so its own `_sync` is left alone.
+requirements.txt caps patchright below the first version not tested here.
 """
 
 _installed = False
@@ -40,7 +50,11 @@ def install():
         from patchright._impl._errors import Error
     except Exception:
         return
+    if hasattr(_sync_base, "wait_for_future"):
+        _installed = True
+        return
     orig = _sync_base.SyncBase._sync
+    capture_stack = getattr(_sync_base, "_capture_stack_trace", None)
 
     def _sync(self, coro):
         fiber = getattr(self, "_dispatcher_fiber", None)
@@ -62,7 +76,8 @@ def install():
             raise Error("Event loop is closed! Is Playwright already stopped?")
         g_self = greenlet.getcurrent()
         task = self._loop.create_task(coro)
-        setattr(task, "__pw_stack__", inspect.stack(0))
+        setattr(task, "__pw_stack__",
+                capture_stack() if capture_stack else inspect.stack(0))
         setattr(task, "__pw_stack_trace__", traceback.extract_stack(limit=10))
         task.add_done_callback(lambda _: g_self.switch())
         while not task.done():
