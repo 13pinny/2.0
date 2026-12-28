@@ -6975,34 +6975,51 @@ def api_sales_edit():
     return jsonify({"ok": True})
 
 
+def _inventory_keys(body):
+    """[(source, source_id)] from {items: [{source, source_id}, ...]} (mass
+    select) or a single {source, source_id}. None when anything is missing."""
+    items = body["items"] if "items" in body else [body]
+    if not isinstance(items, list) or not items:
+        return None
+    keys = []
+    for it in items:
+        if not isinstance(it, dict):
+            return None
+        source = str(it.get("source") or "").strip()
+        source_id = str(it.get("source_id") or "").strip()
+        if not source or not source_id:
+            return None
+        keys.append((source, source_id))
+    return keys
+
+
 @app.route("/api/inventory/hide", methods=["POST"])
 def api_inventory_hide():
     from flask import request
-    body = request.get_json(silent=True) or {}
-    source = (body.get("source") or "").strip()
-    source_id = (body.get("source_id") or "").strip()
-    if not source or not source_id:
+    keys = _inventory_keys(request.get_json(silent=True) or {})
+    if not keys:
         return jsonify({"error": "source and source_id required"}), 400
-    db.hide_inventory(source, source_id, datetime.now(timezone.utc).isoformat())
-    return jsonify({"ok": True, "source": source, "source_id": source_id})
+    db.hide_inventory_many(keys, datetime.now(timezone.utc).isoformat())
+    return jsonify({"ok": True, "count": len(keys)})
 
 
 @app.route("/api/inventory/unhide", methods=["POST"])
 def api_inventory_unhide():
     from flask import request
-    body = request.get_json(silent=True) or {}
-    source = (body.get("source") or "").strip()
-    source_id = (body.get("source_id") or "").strip()
-    if not source or not source_id:
+    keys = _inventory_keys(request.get_json(silent=True) or {})
+    if not keys:
         return jsonify({"error": "source and source_id required"}), 400
-    # If an auto-match caused this hide, also blocklist the sale so the
-    # next matcher pass doesn't immediately re-pair them.
-    match = db.find_match_for_inv(source, source_id)
-    if match:
-        db.add_blocklist(match["sale_source"], match["sale_id"], datetime.now(timezone.utc).isoformat())
-        db.delete_match(match["sale_source"], match["sale_id"])
-    db.unhide_inventory(source, source_id)
-    return jsonify({"ok": True, "source": source, "source_id": source_id, "from_match": bool(match)})
+    from_match = 0
+    for source, source_id in keys:
+        # If an auto-match caused this hide, also blocklist the sale so the
+        # next matcher pass doesn't immediately re-pair them.
+        match = db.find_match_for_inv(source, source_id)
+        if match:
+            db.add_blocklist(match["sale_source"], match["sale_id"], datetime.now(timezone.utc).isoformat())
+            db.delete_match(match["sale_source"], match["sale_id"])
+            from_match += 1
+        db.unhide_inventory(source, source_id)
+    return jsonify({"ok": True, "count": len(keys), "from_match": bool(from_match)})
 
 
 @app.route("/api/inventory/unmark-unsold", methods=["POST"])

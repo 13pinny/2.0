@@ -2476,13 +2476,19 @@ def _add_lysted_tombstone(conn, source_id, now_iso):
 
 
 def hide_inventory(source, source_id, now_iso):
+    hide_inventory_many([(source, source_id)], now_iso)
+
+
+def hide_inventory_many(keys, now_iso):
+    """Hide every (source, source_id) in one transaction: all or none."""
     with connect() as conn:
-        conn.execute(
-            "INSERT OR REPLACE INTO inventory_hidden (source, source_id, hidden_at) VALUES (?, ?, ?)",
-            (source, source_id, now_iso),
-        )
-        if source == "lysted":
-            _add_lysted_tombstone(conn, source_id, now_iso)
+        for source, source_id in keys:
+            conn.execute(
+                "INSERT OR REPLACE INTO inventory_hidden (source, source_id, hidden_at) VALUES (?, ?, ?)",
+                (source, source_id, now_iso),
+            )
+            if source == "lysted":
+                _add_lysted_tombstone(conn, source_id, now_iso)
 
 
 def unhide_inventory(source, source_id):
