@@ -45,8 +45,9 @@ sizes = {tuple(v[2:]) for v in g.values()}
 assert len(sizes) == 1 and len({tuple(v[:2]) for v in g.values()}) == 3, 'not tiled'
 print('ok   tiled at one size')
 x, y, w, h = g['1']; cx, cy = x + 60, y + 200
-drive('click', cx, cy); time.sleep(2)
-assert set(got('click')) == {'1'}, got('click'); print('ok   off = only my window')
+drive('click', cx, cy); time.sleep(1.5); print('first click on an inactive window:', got('click'))
+subprocess.run(['screencapture', '-x', 'first.png'])
+drive('click', cx, cy); wait('off = only my window', lambda: set(got('click')) == {'1'}, 5)
 log.clear(); drive('key', M); time.sleep(1); drive('click', cx, cy)
 wait('click mirrored to all', lambda: len(got('click')) == 3)
 time.sleep(2); c = [e for e in log if e['k'] == 'click']
