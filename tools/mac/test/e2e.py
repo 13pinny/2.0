@@ -25,43 +25,46 @@ def chrome(i):
         '--no-first-run', '--no-default-browser-check', '--disable-backgrounding-occluded-windows',
         '--new-window', f'http://127.0.0.1:8123/?w={i}'], stderr=subprocess.DEVNULL)
 def got(k): return {e['w']: e['v'] for e in log if e['k'] == k}
-def wait(what, f, s=25):
+fails = []
+def check(what, ok, info=''):
+    print('ok  ' if ok else 'FAIL', what, '' if ok else info)
+    if not ok:
+        fails.append(what); subprocess.run(['screencapture', '-x', f'fail{len(fails)}.png'])
+def wait(what, f, s=8, stop=False):
     end = time.time() + s
-    while time.time() < end:
-        if f(): print('ok  ', what); return
-        time.sleep(.2)
-    subprocess.run(['screencapture', '-x', 'fail.png'])
-    print('FAIL', what, [e for e in log if e['k'] != 'geo'][-12:], got('geo')); sys.exit(1)
+    while time.time() < end and not f(): time.sleep(.1)
+    check(what, f(), [e for e in log if e['k'] != 'geo'][-12:])
+    if stop and fails: sys.exit(1)
 def drive(*a): subprocess.run([DRIVE, *map(str, a)], check=True)
-chrome(1); time.sleep(8)
-for i in (2, 3): chrome(i); time.sleep(2)
-wait('3 windows open', lambda: len(got('geo')) == 3, 60)
+chrome(1); wait('Chrome opens', lambda: '1' in got('geo'), 60, True)
+for i in (2, 3): chrome(i); wait(f'window {i} opens', lambda: str(i) in got('geo'), 20, True)
 app = subprocess.Popen([APP], env={**os.environ, 'MM_LOG': '1'}); time.sleep(3)
 assert app.poll() is None, 'app died'
-A, G, M, V, C = 0, 5, 46, 9, 8
-drive('key', A); time.sleep(1); drive('key', G); time.sleep(3)
-g = got('geo'); print(g)
-sizes = {tuple(v[2:]) for v in g.values()}
-assert len(sizes) == 1 and len({tuple(v[:2]) for v in g.values()}) == 3, 'not tiled'
-print('ok   tiled at one size')
-x, y, w, h = g['1']; cx, cy = x + 60, y + 200
+A, G, M, V = 0, 5, 46, 9
+drive('key', A); time.sleep(1); drive('key', G)
+def tiled():
+    g = got('geo'); return len({tuple(v[2:]) for v in g.values()}) == 1 and len({tuple(v[:2]) for v in g.values()}) == 3
+wait('tiled at one size', tiled); time.sleep(2); check('stays tiled', tiled(), got('geo'))
+g = got('geo'); print(g); x, y, w, h = g['1']; cx, cy = x + 60, y + 200
 drive('click', cx, cy); time.sleep(1.5); print('first click on an inactive window:', got('click'))
-subprocess.run(['screencapture', '-x', 'first.png'])
-drive('click', cx, cy); wait('off = only my window', lambda: set(got('click')) == {'1'}, 5)
+log.clear(); drive('click', cx, cy); time.sleep(1.5); check('off = only my window', set(got('click')) == {'1'}, got('click'))
 log.clear(); drive('key', M); time.sleep(1); drive('click', cx, cy)
 wait('click mirrored to all', lambda: len(got('click')) == 3)
-time.sleep(2); c = [e for e in log if e['k'] == 'click']
-assert len(c) == 3 and len({tuple(e['v']) for e in c}) == 1, c; print('ok   once each, same spot', c[0]['v'])
+time.sleep(1.5); c = [e for e in log if e['k'] == 'click']
+check('once each, same spot', len(c) == 3 and len({tuple(e['v']) for e in c}) == 1, c)
 subprocess.run(['screencapture', '-x', 'on.png'])
 log.clear(); drive('click', cx, cy); drive('click', cx, cy)
 wait('two quick clicks queued', lambda: sum(e['k'] == 'click' for e in log) == 6)
-log.clear(); drive('scroll', cx, cy, -300)
-wait('scroll mirrored', lambda: len(got('scroll')) == 3); time.sleep(1); s = got('scroll'); print('     ', s)
-assert all(v > 0 for v in s.values()) and max(s.values()) - min(s.values()) <= 5, s
+time.sleep(1); log.clear(); drive('scroll', cx, cy, -300)
+wait('scroll mirrored', lambda: len(got('scroll')) == 3); time.sleep(1); s = got('scroll')
+check('same scroll distance', bool(s) and all(v > 0 for v in s.values()) and max(s.values()) - min(s.values()) <= 5, s); print(s)
 log.clear(); drive('click', x + 60, y + 40); wait('fields clicked', lambda: len(got('click')) == 3); time.sleep(1)
 subprocess.run('pbcopy', input=b'hello', check=True); drive('key', V)
-wait('paste in all', lambda: list(got('input').values()) == ['hello'] * 3)
-time.sleep(1); drive('key', M); time.sleep(1); log.clear(); drive('click', cx, cy); time.sleep(2)
-assert set(got('click')) == {'1'}, got('click'); print('ok   off again')
-assert app.poll() is None; app.terminate(); print('ALL PASSED')
-subprocess.run(['pkill', '-f', prof])
+wait('paste in all', lambda: list(got('input').values()) == ['hello'] * 3); time.sleep(1)
+# clicking a tagged window that isn't the active one
+log.clear(); x2, y2 = g['2'][:2]; drive('click', x2 + 60, y2 + 200); time.sleep(4)
+c = [e['w'] for e in log if e['k'] == 'click']; check('switching window: once each', sorted(c) == ['1', '2', '3'], c)
+drive('key', M); time.sleep(1); drive('click', cx, cy); time.sleep(1); log.clear(); drive('click', cx, cy); time.sleep(2)
+check('off again', set(got('click')) == {'1'}, got('click'))
+check('app still running', app.poll() is None); app.terminate(); subprocess.run(['pkill', '-f', prof])
+print('FAILED: ' + ', '.join(fails) if fails else 'ALL PASSED'); sys.exit(bool(fails))

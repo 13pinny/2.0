@@ -24,6 +24,10 @@ func later(_ s: Double, _ f: @escaping () -> Void) {
     DispatchQueue.main.asyncAfter(deadline: .now() + s, execute: f)
 }
 
+func debug(_ s: String) {
+    if ProcessInfo.processInfo.environment["MM_LOG"] != nil { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+}
+
 // MARK: windows
 
 func axValue(_ el: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -163,10 +167,28 @@ final class Mirror {
         let top = primary.frame.maxY - v.maxY         // AppKit is bottom-up, windows are top-down
         let cols = Int(Double(n).squareRoot().rounded(.up)), rows = (n + cols - 1) / cols
         let w = (v.width / CGFloat(cols)).rounded(.down), h = (v.height / CGFloat(rows)).rounded(.down)
-        for (i, t) in targets.enumerated() {
-            t.setFrame(CGRect(x: v.minX + CGFloat(i % cols) * w, y: top + CGFloat(i / cols) * h, width: w, height: h))
+        let plan = targets.enumerated().map { i, t in
+            (t, CGRect(x: v.minX + CGFloat(i % cols) * w, y: top + CGFloat(i / cols) * h, width: w, height: h))
         }
-        changed("Tiled \(n) windows.")
+        changed("Tiling...")
+        settle(plan, tries: 6)
+    }
+
+    // Windows resize a moment late and can end up a different size, so check and set again.
+    private func settle(_ plan: [(Win, CGRect)], tries: Int) {
+        let off = plan.filter { t, want in
+            guard let f = t.frame else { return false }
+            return abs(f.minX - want.minX) > 2 || abs(f.minY - want.minY) > 2
+                || abs(f.width - want.width) > 2 || abs(f.height - want.height) > 2
+        }
+        if tries > 0 {
+            off.forEach { $0.0.setFrame($0.1) }
+            return later(0.25) { self.settle(plan, tries: tries - 1) }
+        }
+        let sizes = Set(plan.compactMap { $0.0.frame }.map { "\(Int($0.width))x\(Int($0.height))" })
+        changed(off.isEmpty ? "Tiled \(plan.count) windows."
+                : sizes.count == 1 ? "Same size, but they overlap: too many windows for this screen."
+                : "Some windows are a different size, so clicks may not line up. Try fewer windows.")
     }
 
     // MARK: on / off
@@ -283,7 +305,9 @@ final class Mirror {
             // never act unless the intended window is in front, and is what's under the point
             let ready = Win.focused()?.id == w.id && (job.point == nil || Win.idAt(p)?.id == w.id)
             if ready { act(job.action, p); return next() }
-            if Date() < deadline { later(0.02, attempt) } else { next() }
+            if Date() < deadline { return later(0.02, attempt) }
+            debug("skipped window \(w.id): focused=\(Win.focused()?.id ?? 0) at point=\(Win.idAt(p)?.id ?? 0)")
+            next()
         }
         later(settleDelay, attempt)
     }
@@ -413,9 +437,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let top = NSPoint(x: panel.frame.minX, y: panel.frame.maxY)
         panel.setContentSize(panel.contentView!.fittingSize)
         panel.setFrameTopLeftPoint(top)
-        if ProcessInfo.processInfo.environment["MM_LOG"] != nil {
-            FileHandle.standardError.write("on=\(m.on) tagged=\(m.targets.count) \(msg ?? "")\n".data(using: .utf8)!)
-        }
+        debug("on=\(m.on) tagged=\(m.targets.count) \(msg ?? "")")
     }
 
     @objc private func tag() { m.tagChrome() }
