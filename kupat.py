@@ -72,6 +72,7 @@ import gzip
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -244,6 +245,63 @@ def _labels_for(feature_id, presentation_id, presentation, seatplan):
     return _seat_labels.get(key)
 
 
+class KupatLine(KupatError):
+    """Kupat has a waiting line (Queue-it) in front of this show."""
+
+
+_LINE_HOST = "queue-it.net"
+_LINE_WAIT = 6      # seconds to see whether it is our turn
+_line_lock = threading.Lock()
+
+
+def _line_path():
+    return CACHE_DIR / "kupat_line.json"
+
+
+def _line_cookies():
+    """Our places in line, and passes for lines we have been through. Every
+    browser starts with them: one without is a new visitor, sent to the back."""
+    try:
+        saved = json.loads(_line_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    now = time.time()
+    # Session cookies have no expiry of their own; a day is plenty.
+    return [c for c in saved if (c.get("expires") or -1) > now
+            or ((c.get("expires") or -1) <= 0 and c.get("saved", 0) > now - 86400)]
+
+
+def _line_save(cookies):
+    mine = [c for c in cookies if _LINE_HOST in c.get("domain", "")
+            or c.get("name", "").lower().startswith(("queue-it", "queueit"))]
+    if not mine:
+        return
+    key = lambda c: (c["name"], c["domain"], c["path"])
+    with _line_lock:
+        keep = {key(c): c for c in _line_cookies()}
+        keep.update({key(c): {**c, "saved": time.time()} for c in mine})
+        try:
+            CACHE_DIR.mkdir(exist_ok=True)
+            tmp = _line_path().with_suffix(f".{threading.get_ident()}.tmp")
+            tmp.write_text(json.dumps(list(keep.values())), encoding="utf-8")
+            tmp.replace(_line_path())
+        except OSError:
+            pass
+
+
+def _line_text(status):
+    """What a status answer from the line says, for the error message."""
+    t = (status or {}).get("ticket") or {}
+    if (status or {}).get("isBeforeOrIdle"):
+        at = t.get("eventStartTimeFormatted")
+        return "the line hasn't opened yet" + (f", opens {at}" if at else "")
+    ahead = str(t.get("usersInLineAheadOfYou") or "").strip()
+    mins = re.search(r"\d+", str(t.get("whichIsIn") or ""))
+    unit = "hours" if "שע" in str(t.get("whichIsIn") or "") else "min"
+    out = [f"{int(ahead):,} ahead" if ahead.isdigit() else f"{ahead} ahead"] if ahead else []
+    return ", ".join(out + ([f"about {mins.group()} {unit}"] if mins else [])) or "waiting"
+
+
 class BrowserSession:
     """One headless Chromium shared across many kupat fetches.
 
@@ -279,6 +337,9 @@ class BrowserSession:
         try:
             self._browser = self._pw.chromium.launch(headless=True)
             self._ctx = self._browser.new_context(locale="he-IL")
+            line = [{k: v for k, v in c.items() if k != "saved"} for c in _line_cookies()]
+            if line:
+                self._ctx.add_cookies(line)
         except Exception:
             self.__exit__(None, None, None)
             raise
@@ -311,11 +372,13 @@ class BrowserSession:
         (its XHR is captured on load and the loop below short-circuits).
         """
         page = self._ctx.new_page()
-        captured = {}
+        captured, line = {}, {}
 
         def on_response(resp):
             try:
                 u = resp.url
+                if _LINE_HOST in u and "/status" in u:
+                    line["status"] = resp.json()
                 for key, pred in matchers.items():
                     if key not in captured and pred(u):
                         captured[key] = resp.json()
@@ -331,6 +394,18 @@ class BrowserSession:
             except Exception:
                 pass
             raise KupatError(f"failed to load kupat booking page: {e}") from e
+        # A busy sale has a waiting line in front. We wait in it like anybody
+        # else: this visit keeps our place (the cookies), the next one resumes
+        # it, and once it's our turn the line sends the page on by itself.
+        stop = time.time() + _LINE_WAIT
+        while _LINE_HOST in page.url and time.time() < stop:
+            page.wait_for_timeout(200)
+        waiting = _LINE_HOST in page.url
+        if waiting or line:
+            _line_save(self._ctx.cookies())
+        if waiting:
+            page.close()
+            raise KupatLine(_line_text(line.get("status")))
         if select_pid is not None:
             try:
                 page.wait_for_selector(f"#presentation_{select_pid}", timeout=8000)
@@ -349,6 +424,7 @@ class BrowserSession:
                 break
             page.wait_for_timeout(200)
         try:
+            _line_save(self._ctx.cookies())     # a pass is renewed by using it
             page.close()
         except Exception:
             pass

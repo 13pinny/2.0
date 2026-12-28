@@ -59,6 +59,11 @@ A failed or suspicious read raises and leaves the stored state alone.
 NEW KUPAT SHOWS are added on their own (auto_add), because Kupat can't be asked
 about the past: a show followed from before its sale has no unknown seats.
 
+A busy sale puts a waiting line (Queue-it) in front of the booking page. We
+wait in it: kupat.BrowserSession keeps our place between reads and raises
+KupatLine until it is our turn. Never look for a way around it. Meanwhile the
+public list of shows still says what share of the house is left (record_left).
+
 CLI:  python seatmap.py --add "<url>" | --list | --tick [tm|kupat] | --remove <id>
 """
 import concurrent.futures as cf
@@ -251,18 +256,53 @@ def set_auto(on):
     db.setting_set(AUTO_ON, "1" if on else "0", _iso(_now()))
 
 
-def auto_add():
-    """Track every Kupat date that wasn't listed before. The first run only
-    remembers what is listed. A removed map stays removed: its date is known.
-    Dates without a seat plan (standing only) have nothing to map."""
-    if not auto_on():
-        return []
-    # ~1 MB that the server can take a minute to stream, hence its own job.
+def kupat_list():
+    """Every date Kupat lists. ~1 MB that the server can take a minute to
+    stream, hence its own job."""
     body = _kupat_get("/api/presentations/?locationId=0&isHold=0", timeout=120)
     rows = [r for r in body.get("presentations") or []
             if isinstance(r, dict) and r.get("id") is not None and r.get("featureId") is not None]
     if not rows:
         raise SeatmapError("Kupat's list of shows came back empty")
+    return rows
+
+
+def record_left(listed):
+    """Keep the share of the house left for the tracked Kupat maps. The list is
+    public and live, so this works from the first minute of a sale, also while
+    a waiting line hides the seats. availRatio = tickets left / the house
+    (exact on every seated show checked 2026-12-28). Every reading that moved
+    is kept for a map's first day and while it can't be read, else one per 10
+    minutes."""
+    now, last = _now(), db.seatmap_left_last()
+    ratio = {map_id("kupat", r["featureId"], r["id"]): r.get("availRatio") for r in listed}
+    rows = []
+    for m in db.seatmap_list():
+        q, was = ratio.get(m["id"]), last.get(m["id"])
+        if m["source"] != "kupat" or m["paused"] or not isinstance(q, (int, float)) or (was and was[1] == q):
+            continue
+        busy = (not m["baseline_at"] or in_line(m)
+                or now - datetime.fromisoformat(m["added_at"]) < timedelta(days=1))
+        if busy or not was or now - datetime.fromisoformat(was[0]) >= timedelta(minutes=10):
+            rows.append((m["id"], _iso(now), q))
+    if rows:
+        db.seatmap_left_add(rows)
+    return len(rows)
+
+
+def in_line(row):
+    """Text about our place in Kupat's waiting line, if we are in one."""
+    kind, _, text = (row["last_error"] or "").partition(": ")
+    return text if kind == "KupatLine" else None
+
+
+def auto_add(rows=None):
+    """Track every Kupat date that wasn't listed before. The first run only
+    remembers what is listed. A removed map stays removed: its date is known.
+    Dates without a seat plan (standing only) have nothing to map."""
+    if not auto_on():
+        return []
+    rows = kupat_list() if rows is None else rows
     now, raw = _now(), db.setting_get(AUTO_KNOWN)
     if not raw:
         db.setting_set(AUTO_KNOWN, json.dumps(sorted(str(r["id"]) for r in rows)), _iso(now))
@@ -291,8 +331,10 @@ def auto_wait(row, now):
     ago = lambda s: (now - datetime.fromisoformat(s)).total_seconds() if s else None
     sale, opened = ago(row["meta"].get("sale_start")), ago(row["sale_opened_at"])
     near = (sale is not None and -300 <= sale < 7200) or (opened is not None and opened < 7200)
+    if in_line(row):
+        return 0                    # our place is only kept, and our turn only taken, by going back
     if row["last_error"]:
-        return 120 if near else AUTO_WAIT["error"]
+        return 120 if near or not row["baseline_at"] else AUTO_WAIT["error"]
     if near or not row["baseline_at"]:
         return 0
     return AUTO_WAIT.get(row["meta"].get("status"), AUTO_EVERY)
@@ -988,7 +1030,8 @@ def summary(row, changes_since=None):
                url=page_url(row), status=meta.get("status"), counts=c, seats=seats,
                released=c.get("A", 0) + c.get("C", 0) + c.get("S", 0) - issued, issued=issued,
                unreleased=c.get("H", 0) + c.get("P", 0), unknown=c.get("U", 0),
-               ended=bool(row["starts_at"] and row["starts_at"] < _iso(_now() - KEEP_AFTER_SHOW)))
+               ended=bool(row["starts_at"] and row["starts_at"] < _iso(_now() - KEEP_AFTER_SHOW)),
+               line=in_line(row))
     return out
 
 
@@ -1033,7 +1076,7 @@ def detail(mid):
                baseline=row["baseline"] or "", tag_names=names, tags=[pos[t] for t in tags],
                blocks=m.get("blocks") or {}, prices=m.get("prices") or {},
                standing=m.get("standing") or [], avail=m.get("avail"),
-               floor_left=m.get("floor_left"), floor=db.seatmap_floor(mid),
+               floor_left=m.get("floor_left"), floor=db.seatmap_floor(mid), left=db.seatmap_left(mid),
                sale_start=m.get("sale_start"), from_start=m.get("from_start"),
                changes=db.seatmap_changes(mid), series=db.seatmap_counts(mid), sold=windows(mid),
                rules={"bulk": BULK_SEATS, "cart_minutes": CART_MINUTES})
@@ -1056,6 +1099,7 @@ def updates(mid, since):
             "changes": changes, "sold": windows(mid),
             "standing": row["meta"].get("standing") or [], "avail": row["meta"].get("avail"),
             "floor_left": row["meta"].get("floor_left"), "floor": db.seatmap_floor(mid),
+            "left": db.seatmap_left(mid),
             "series": db.seatmap_counts(mid)}
 
 
