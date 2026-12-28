@@ -732,6 +732,47 @@ def notify_drop(label, perf_url, added_seats, removed_count=0, total_now=None, l
     return {"discord": discord_result, "email": email_result}
 
 
+def notify_seat_alert(name, venue, when, url, watching, seats, n_new, areas, labels, together=1,
+                      webhook=None, email=False, test=False):
+    """Ping for an alert set on /seatmap (seatmap_alerts.py). `seats` are the
+    seats to list; with a seats-together rule that includes neighbours already
+    on sale, so `n_new` says how many just came. `areas` = lines about standing
+    areas ("tickets in <area>"). Returns the Discord result ("ok (204)" or what went wrong)."""
+    what = []
+    if n_new:
+        what.append(f"{n_new} new seat{'s' if n_new != 1 else ''} on sale")
+        if together > 1:
+            what[0] += f", {together} or more together"
+    if areas:
+        what.extend(areas)
+    what = " + ".join(what)
+    what = what[:1].upper() + what[1:]
+    title = f"🔔 Test alert — {name}" if test else f"🎟️ {what} — {name}"
+    lines = _format_seat_lines(seats, labels=labels) if seats else []
+    lines += [f"**{a[0].upper() + a[1:]}**" for a in areas]
+    if test:
+        lines = ["This is a test. No seats came on sale."]
+    fields = [{"name": k, "value": v[:1000], "inline": k != "Alert"}
+              for k, v in (("Venue", venue), ("When", when), ("Alert", watching)) if v]
+    # Plain text on top, because that is all a phone push shows.
+    content = "\n".join(filter(None, [f"**{title}**", _seat_content_summary(seats, labels=labels, when=when)
+                                      if seats else when and f"📅 {when}"]))
+    hook = webhook or _discord_webhook("drops")
+    result = _post_discord(hook, {"content": content[:1990], "embeds": [{
+        "title": title[:256], "description": "\n".join(lines)[:4000], "url": url,
+        "color": 0x57F287, "fields": fields}]}) if hook else "no Discord webhook is set"
+    user = os.environ.get("GMAIL_USER", "").strip()
+    pwd = os.environ.get("GMAIL_APP_PASSWORD", "").strip()
+    if email and user and pwd:
+        body = "\n".join([title, f"Venue: {venue or ''}", f"When:  {when}", f"Alert: {watching}",
+                          f"Buy: {url}", "", *lines])
+        sent = _send_email(f"[Kartis] {title}"[:200], body, user, pwd,
+                           (os.environ.get("NOTIFY_EMAIL_TO") or user).strip())
+        if sent != "ok":
+            print(f"[notify] seat alert email: {sent}")
+    return result
+
+
 def send_test(label="Kartis test"):
     """One-off test notification — used by the dashboard 'Test notify' button
     to confirm both channels are wired up before relying on them."""
