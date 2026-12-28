@@ -130,10 +130,21 @@ final class Mirror {
         return false
     }
 
-    func tagChrome() {
+    // Chrome can report no windows the first time it's asked, so ask again before giving up.
+    func tagChrome(tries: Int = 6) {
         guard trusted() else { return }
-        targets = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome")
-            .flatMap { Win.windows(of: $0.processIdentifier) }.filter(\.isStandard)
+        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome")
+        let all = apps.flatMap { Win.windows(of: $0.processIdentifier) }
+        targets = all.filter(\.isStandard)
+        if targets.isEmpty, !apps.isEmpty, tries > 0 {
+            debug("no windows yet: " + apps.map { app in
+                var v: CFTypeRef?
+                let e = AXUIElementCopyAttributeValue(AXUIElementCreateApplication(app.processIdentifier),
+                                                      kAXWindowsAttribute as CFString, &v)
+                return "pid \(app.processIdentifier) error \(e.rawValue) count \((v as? [AXUIElement])?.count ?? -1)"
+            }.joined(separator: ", ") + ", readable \(all.count)")
+            return later(0.4) { self.tagChrome(tries: tries - 1) }
+        }
         changed(targets.isEmpty ? "No Chrome windows open on this desktop." : "Tagged \(targets.count) Chrome windows.")
     }
 
@@ -355,13 +366,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let list = NSTextField(wrappingLabelWithString: "")
 
     private lazy var hotkeys: [(Int, () -> Void)] = [
-        (kVK_ANSI_A, m.tagChrome), (kVK_ANSI_T, m.tagUnderMouse), (kVK_ANSI_G, m.tile),
+        (kVK_ANSI_A, { [unowned self] in m.tagChrome() }), (kVK_ANSI_T, m.tagUnderMouse), (kVK_ANSI_G, m.tile),
         (kVK_ANSI_M, m.toggle), (kVK_ANSI_V, m.paste), (kVK_ANSI_C, m.clear),
         (kVK_ANSI_L, { [unowned self] in m.refresh(); panel.orderFrontRegardless() }),
     ]
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1)
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 3)
         buildMenu(); buildPanel(); registerHotkeys()
         m.changed = { [unowned self] in render($0) }
         if !NSRunningApplication.runningApplications(withBundleIdentifier: "org.hammerspoon.Hammerspoon").isEmpty {

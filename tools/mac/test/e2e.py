@@ -41,11 +41,11 @@ for i in (2, 3): chrome(i); wait(f'window {i} opens', lambda: str(i) in got('geo
 app = subprocess.Popen([APP], env={**os.environ, 'MM_LOG': '1'}); time.sleep(3)
 assert app.poll() is None, 'app died'
 A, G, M, V = 0, 5, 46, 9
-drive('key', A); time.sleep(1); drive('key', G)
+drive('key', A); time.sleep(3); drive('key', G)
 def tiled():
     g = got('geo'); return len({tuple(v[2:]) for v in g.values()}) == 1 and len({tuple(v[:2]) for v in g.values()}) == 3
-wait('tiled at one size', tiled); time.sleep(2); check('stays tiled', tiled(), got('geo'))
-g = got('geo'); print(g); x, y, w, h = g['1']; cx, cy = x + 60, y + 200
+wait('tiled at one size', tiled); time.sleep(2.5); check('stays tiled', tiled(), got('geo'))
+g = got('geo'); subprocess.run(['screencapture', '-x', 'tiled.png']); print(g); x, y, w, h = g['1']; cx, cy = x + 60, y + 200
 drive('click', cx, cy); time.sleep(1.5); print('first click on an inactive window:', got('click'))
 log.clear(); drive('click', cx, cy); time.sleep(1.5); check('off = only my window', set(got('click')) == {'1'}, got('click'))
 log.clear(); drive('key', M); time.sleep(1); drive('click', cx, cy)
