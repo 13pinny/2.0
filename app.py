@@ -5552,6 +5552,7 @@ def _build_purchases(clean_slate=True):
     email_mids = {e["message_id"] for e in email_rows if e.get("message_id")}
     intake_mid = db.intake_message_ids()
 
+    listed = db.purchase_listed_all()
     manual_intakes = set()
     for m in db.all_manual_inventory():
         if m.get("matched_source") == "lysted":
@@ -5574,7 +5575,11 @@ def _build_purchases(clean_slate=True):
             cost_per_unit=m.get("cost_per_unit"),
             platform=m.get("provider") or ("email" if m.get("intake_id") else "manual"),
             account=m.get("buyer_email") or m.get("email"),
-            status=("listed on " + m["matched_source"]) if m.get("matched_source") else "not listed",
+            # Israeli rows say it with the Viagogo tick instead.
+            status=("listed on " + m["matched_source"]) if m.get("matched_source")
+                   else ("" if m.get("provider") in _IL_PROVIDERS else "not listed"),
+            list_marks=({"viagogo": listed.get(("manual", str(m.get("id"))), {}).get("viagogo", "")}
+                        if m.get("provider") in _IL_PROVIDERS and not m.get("matched_source") else {}),
             link=m.get("ticket_url"), note=m.get("note"), orig=orig)
 
     for t in db.all_jerujam_tickets():
@@ -5591,7 +5596,6 @@ def _build_purchases(clean_slate=True):
     dice_linked = db.dice_linked_qty_by_purchase()
     # DICE refund notices (purchase_email) void the purchase they match.
     dice_refunds = [e for e in email_rows if e["provider"] == "dice" and e["kind"] == "refund"]
-    listed = db.purchase_listed_all()
     for p in db.dice_purchases_all():
         if p.get("b2b_order_id"):
             continue  # a /b2b order's DICE mirror: the b2b row below represents it
@@ -5709,9 +5713,16 @@ def _build_purchases(clean_slate=True):
             link=u.get("link"), note=u.get("notes"))
 
     groups = _event_groups()
+    displays = _event_group_displays()
     for r in rows:
         r["event_group"] = _row_group(groups, r["event_name"], r["event_date_iso"], r["venue"])
-    _apply_group_displays(rows, _event_group_displays())
+        # Group keys keep only a-z0-9, so every Hebrew name on one night shares
+        # a blank key. Here a Hebrew name is its own group unless hand-merged;
+        # _link_purchase_shows then joins it to its other spellings.
+        if _HEBREW_RX.search(r["event_name"]) and r["event_group"] not in displays:
+            words = " ".join(re.findall(r"\w+", r["event_name"].lower()))
+            r["event_group"] = f"{words}|{r['event_date_iso'] or ''}|"
+    _apply_group_displays(rows, displays)
     # Clean slate from the start date; DICE keeps its whole history.
     # /review passes clean_slate=False: a year's P&L needs every purchase.
     if not clean_slate:
@@ -5899,20 +5910,80 @@ def _same_show(a, b):
     return bool(small) and small <= big and any(len(w) >= 3 for w in small)
 
 
+_HEBREW_RX = re.compile("[\u0590-\u05FF]")
+# Israeli rooms as the box offices (Hebrew) and resale sites (English) write
+# them. Anything else goes through the Hebrew -> English map taught on /pending.
+_IL_VENUES = (
+    ("menora", ("מנורה", "menora")),
+    ("sultans pool", ("בריכת הסולטן", "sultan")),
+    ("caesarea", ("קיסריה", "caesarea")),
+    ("pais arena", ("פיס ארנה", "pais arena")),
+    ("bloomfield", ("בלומפילד", "bloomfield")),
+)
+
+
+def _show_names(name, name_map):
+    """Every token set a show name can be recognised by: its own words, plus
+    the taught English name when a Hebrew name contains a mapped one."""
+    own = _show_tokens(name)
+    out = {own}
+    if _HEBREW_RX.search(name or ""):
+        for heb, eng in name_map:
+            if heb and heb <= own and eng:
+                out.add(eng)
+    return out
+
+
+def _venue_id(venue, name_map):
+    """One id per room across Hebrew and English spellings; "" = unknown."""
+    v = (venue or "").lower()
+    for vid, needles in _IL_VENUES:
+        if any(n in v for n in needles):
+            return vid
+    if _HEBREW_RX.search(v):
+        toks = _show_tokens(v)
+        return next((" ".join(sorted(eng)) for heb, eng in name_map
+                     if heb and heb <= toks and eng), "")
+    return " ".join(sorted(_show_tokens(_norm_venue(v))))
+
+
 def _link_purchase_shows(rows, sales):
     """Purchases and sales name the same show differently (the Leap email's
     "LED Presents CRANKDAT + ZINGARA + more at Gallagher Square" is Lysted's
     "Crankdat"; Frontgate's "Factory 93 presents ANOTR" is viagogo's
-    "ANOTR"). Event groups are exact-name clusters, so on the SAME event date
-    this joins groups whose distinctive words nest: purchase groups are merged
+    "ANOTR"; Kupat's "חנן בן ארי" is viagogo's "Hanan Ben Ari"). Event groups
+    are exact-name clusters, so on the SAME event date this joins groups whose
+    distinctive words nest, in either language: purchase groups are merged
     (rows' event_group rewritten in place) and the returned function maps a
-    sale to the purchase show it belongs to, else to its own group."""
-    by_date = {}
+    sale to the purchase show it belongs to, else to its own group. When the
+    names can't be compared (Hebrew vs an English spelling nobody taught),
+    the same room on the same night settles it, but only if exactly one show
+    is written each way there."""
+    from difflib import SequenceMatcher
+    name_map = [(_show_tokens(m.get("hebrew_name")), _show_tokens(m.get("english_name")))
+                for m in db.kupat_name_map_all() or []]
+    by_date = {}   # date -> group -> {"names": token sets, "heb": bool, "venues": ids}
     for r in rows:
         d = r.get("event_date_iso")
         if d and r.get("event_group"):
-            by_date.setdefault(d, {}).setdefault(r["event_group"], set()).update(
-                _show_tokens(r.get("event_name")))
+            g = by_date.setdefault(d, {}).setdefault(
+                r["event_group"], {"names": set(), "heb": False, "venues": set()})
+            g["names"] |= _show_names(r.get("event_name"), name_map)
+            g["heb"] = g["heb"] or bool(_HEBREW_RX.search(r.get("event_name") or ""))
+            vid = _venue_id(r.get("venue"), name_map)
+            if vid:
+                g["venues"].add(vid)
+
+    def nests(a, b):
+        return any(_same_show(x, y) for x in a for y in b)
+
+    def respelled(a, b):
+        """Chanan / Hanan Ben Ari. Only trusted within one room and night."""
+        def close(x, y):
+            return len(x) == len(y) > 0 and all(
+                max(SequenceMatcher(None, w, z).ratio() for z in y) >= 0.8 for w in x)
+        return any(close(x, y) and close(y, x) for x in a for y in b)
+
     canon = {}
     for d, groups in by_date.items():
         keys = list(groups)
@@ -5924,8 +5995,18 @@ def _link_purchase_shows(rows, sales):
             return k
         for i, a in enumerate(keys):
             for b in keys[i + 1:]:
-                if _same_show(frozenset(groups[a]), frozenset(groups[b])):
+                if nests(groups[a]["names"], groups[b]["names"]) or (
+                        groups[a]["venues"] & groups[b]["venues"]
+                        and respelled(groups[a]["names"], groups[b]["names"])):
                     parent[find(b)] = find(a)
+        for vid in {v for g in groups.values() for v in g["venues"]}:
+            here = {}
+            for k in keys:
+                if vid in groups[k]["venues"]:
+                    here.setdefault(find(k), set()).add(groups[k]["heb"])
+            if sorted(map(sorted, here.values())) == [[False], [True]]:
+                a, b = here
+                parent[b] = a
         for k in keys:
             canon[k] = find(k)
     for r in rows:
@@ -5934,23 +6015,39 @@ def _link_purchase_shows(rows, sales):
 
     def show_of(sale):
         g = sale.get("event_group")
-        if g in canon:
+        # A key with no name part is every Hebrew-named sale of that night.
+        if g in canon and not g.startswith("|"):
             return canon[g]
         groups = by_date.get(sale.get("event_date_iso") or "")
         if not groups:
             return g
-        st = _show_tokens(sale.get("event_name"))
+        names = _show_names(sale.get("event_name"), name_map)
         best, best_score, tie = None, 0.0, False
-        for k, toks in groups.items():
-            toks = frozenset(toks)
-            if not _same_show(st, toks):
+        for k, info in groups.items():
+            score = max((len(st & toks) / len(st | toks) for st in names
+                         for toks in info["names"] if _same_show(st, toks)), default=0.0)
+            if not score:
                 continue
-            score = len(st & toks) / len(st | toks)
             if score > best_score:
                 best, best_score, tie = k, score, False
             elif score == best_score:
                 tie = tie or canon[k] != canon.get(best)
-        return canon[best] if best and not tie else g
+        if best:
+            return g if tie else canon[best]
+        # No comparable name: a respelling in the same room, else the one show
+        # we bought there that night if it is only known in the other language.
+        vid = _venue_id(sale.get("venue"), name_map)
+        for k, info in groups.items():
+            if vid and vid in info["venues"] and respelled(names, info["names"]):
+                return canon[k]
+        heb = bool(_HEBREW_RX.search(sale.get("event_name") or ""))
+        here = {}
+        for k, info in groups.items():
+            if vid and vid in info["venues"]:
+                here.setdefault(canon[k], set()).add(info["heb"])
+        if len(here) == 1 and next(iter(here.values())) == {not heb}:
+            return next(iter(here))
+        return g
     return show_of
 
 
