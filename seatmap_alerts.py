@@ -7,9 +7,12 @@ on sale when it was made; the page shows those.
 
 A rule is a dict:
   all        any seat of the show, and any standing area Kupat sells from
+             (standing only without a row range)
   secs       section codes            rows   [[section code, row], ...]
   seats      layout indices           standing  Kupat standing areas (codes)
   together   at least this many on sale side by side in one row
+  row_from, row_to  only rows numbered in this range, either end may be open;
+             a row without a plain number never fits a range
   max_price  shekels; a seat with no listed price still pings
   carts      also ping for seats somebody let go from a cart
 Without `all`, a seat matches when any of the four lists has it.
@@ -42,6 +45,23 @@ def areas_of(row):
             if n != "לא פעיל"]                          # "inactive", a hole in the plan
 
 
+def _row(v):
+    if v in (None, ""):
+        return None
+    if int(v) != float(v) or not 0 <= int(v) < 10000:
+        raise ValueError(v)
+    return int(v)
+
+
+def in_rows(rule, label):
+    lo, hi = rule.get("row_from"), rule.get("row_to")
+    if lo is None and hi is None:
+        return True
+    label = str(label)
+    return label.isascii() and label.isdigit() and (lo is None or int(label) >= lo) \
+        and (hi is None or int(label) <= hi)
+
+
 def clean(rule, row):
     """The page's rule, checked against the map. Raises ValueError with a
     message for the person."""
@@ -58,6 +78,7 @@ def clean(rule, row):
                "standing": sorted({c for c in texts("standing") if c in areas}),
                "together": int(rule.get("together") or 1),
                "max_price": float(rule["max_price"]) if rule.get("max_price") not in (None, "") else None,
+               "row_from": _row(rule.get("row_from")), "row_to": _row(rule.get("row_to")),
                "carts": rule.get("carts") is not False}
     except (TypeError, ValueError) as e:
         raise ValueError("That alert couldn't be read") from e
@@ -67,6 +88,9 @@ def clean(rule, row):
         raise ValueError("Pick at least one section, row or seat, or choose Anywhere")
     if len(out["seats"]) > MAX_SEATS:
         raise ValueError("That's too many single seats, pick whole sections instead")
+    lo, hi = out["row_from"], out["row_to"]
+    if lo is not None and hi is not None and lo > hi:
+        raise ValueError("The first row must not be after the last row")
     if not 1 <= out["together"] <= 20:
         raise ValueError("Seats together must be between 1 and 20")
     if out["max_price"] is not None and not 0 < out["max_price"] < 1e6:
@@ -106,6 +130,10 @@ def describe(rule, meta):
         if n:
             where.append(f"{n} picked seat{'s' if n > 1 else ''}")
     bits = [", ".join(where)]
+    lo, hi = rule.get("row_from"), rule.get("row_to")
+    if lo is not None or hi is not None:
+        bits.append(f"rows {lo} and up" if hi is None else f"rows up to {hi}" if lo is None else
+                    f"row {lo}" if lo == hi else f"rows {lo}-{hi}")
     if rule["together"] > 1:
         bits.append(f"{rule['together']} or more together")
     if rule["max_price"] is not None:
@@ -150,7 +178,7 @@ def matching(rule, source, layout, state, tags, meta, near):
         if c != "A":
             continue
         s = layout[i]
-        if not (rule["all"] or s[0] in secs or i in seats or (s[0], s[1]) in rows):
+        if not (rule["all"] or s[0] in secs or i in seats or (s[0], s[1]) in rows) or not in_rows(rule, s[1]):
             continue
         if side and len(side[i]) < rule["together"]:
             continue
@@ -201,7 +229,8 @@ def after_read(row, layout, state, changes, tags, meta, near, now_iso):
         new = {i for i, k in came.items() if rule["carts"] or k != "cart_back"}
         fit = matching(rule, row["source"], layout, state, tags, meta, near) if new else {}
         new &= set(fit)
-        open_now = [g for g in areas if rule["all"] or g["block"] in rule["standing"]]
+        open_now = [g for g in areas if g["block"] in rule["standing"]
+                    or rule["all"] and in_rows(rule, "")]      # a row range means seats, not standing
         if new or open_now:
             sent.append(_sender.submit(_send, a, dict(row), layout, tags, meta, sorted(new),
                                        fit, open_now, now_iso))
