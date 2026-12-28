@@ -55,6 +55,7 @@ All commands assume the venv at `.venv\Scripts\`. On Windows use `.venv\Scripts\
 | Run the desktop agent that answers the /inventory Re-link button | `start_cv_agent.bat` — or `.venv\Scripts\python cv_agent.py` (add `--once`, `--now`, `--interval N`) |
 | Probe the intake inbox for CrowdVolt mail (fallback path, unused while the API works) | `.venv\Scripts\python scripts\probe_cv_mail.py` (add `--days N`, `--full`, `--subject-only`, `--folder`) |
 | Dry-run the market-wide tracker sweep (the /market page's fetchers) | `.venv\Scripts\python market.py --source kupat\|tm\|tickchak\|zappa\|all` (add `--json`; `--write` persists like a real tick) |
+| Build the Mouse Mirror Mac app (repeats clicks in tagged Chrome windows; standalone, unrelated to Kartis) | `tools/mac/build.sh` on a Mac. `.github/workflows/mouse-mirror-mac.yml` builds it and runs `tools/mac/test/e2e.py` (real clicks in three Chrome windows) on every change; the app is the `MouseMirror-*` artifact. Other versions: `tools/mouse_mirror.ahk` (Windows), `tools/mouse_mirror.lua` (Hammerspoon) |
 | Probe the zappa-club.co.il catalog (the market sweep's zappa fetcher) | `.venv\Scripts\python zappa_events.py` (add `--json`, `--category "<name>"`; opens a headful off-screen Chromium — headless is blocked) |
 
 There is no test suite, no linter, and no build step — the project ships as plain Python scripts.
