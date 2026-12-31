@@ -39,11 +39,10 @@ CHROME_PATHS = [
     "/usr/bin/chromium-browser",
 ]
 
-# All three logins open as tabs on launch. Order matters — Lysted first
-# because Cloudflare's challenge there is the most fiddly; you want it
-# foregrounded.
+# Logins that open as tabs on launch.
+# No Lysted tab: it is read only by the Chrome extension, on click (see
+# LYSTED_SERVER_SCRAPE in scraper.py).
 DEFAULT_URLS = [
-    "https://lysted.com/login",
     "https://inv.viagogo.com/",
     "https://crowdvolt.com/login",
 ]
