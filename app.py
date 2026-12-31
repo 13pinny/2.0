@@ -2814,7 +2814,9 @@ def _lysted_pull_last():
 
 @app.route("/lysted-pull")
 def lysted_pull_page():
-    return render_template("lysted_pull.html", last=_lysted_pull_last())
+    manifest = Path(__file__).parent / "chrome_extension" / "kartis_lysted" / "manifest.json"
+    return render_template("lysted_pull.html", last=_lysted_pull_last(),
+                           version=json.loads(manifest.read_text(encoding="utf-8"))["version"])
 
 
 @app.route("/lysted-pull/extension.zip")
