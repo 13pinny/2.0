@@ -21,6 +21,11 @@ DEBUG_DIR = Path(__file__).parent / "debug"
 CDP_URL = os.getenv("KARTIS_CDP_URL", "http://localhost:9222")
 CDP_URL_VIAGOGO = os.getenv("KARTIS_CDP_URL_VIAGOGO") or CDP_URL
 
+# Off by default since 2026-12-31: Lysted was restricting the account, and is
+# now read only when the user clicks the Chrome extension (/lysted-pull).
+# KARTIS_LYSTED_SERVER_SCRAPE=1 brings back the hourly read here.
+LYSTED_SERVER_SCRAPE = (os.getenv("KARTIS_LYSTED_SERVER_SCRAPE") or "0").strip().lower() in ("1", "true", "yes", "on")
+
 
 def _parse_money(text):
     if not text:
@@ -1329,6 +1334,36 @@ def _connect_over_cdp(p, cdp_url, attempts=3):
     raise last
 
 
+def _scrape_lysted_all(context, result):
+    page = context.new_page()
+    try:
+        _ensure_logged_in(page)
+        _save_debug(page, "tickets")
+        result["lysted"] = _scrape_inventory(page)
+    except Exception as e:
+        _save_debug(page, "failure")
+        # Don't re-raise — a Lysted logout/timeout used to abort the whole
+        # batch, leaving Viagogo + CrowdVolt unscraped. Now we log it,
+        # let the auth_errors signal surface to the dashboard, and let the
+        # other sources still run.
+        print(f"[kartis] lysted inventory scrape failed: {type(e).__name__}: {e}")
+    finally:
+        try:
+            page.close()
+        except Exception:
+            pass
+
+    try:
+        result["lysted_purchases"] = _scrape_lysted_purchases(context)
+    except Exception as e:
+        print(f"[kartis] lysted purchases scrape failed: {type(e).__name__}: {e}")
+
+    try:
+        result["lysted_sales"] = _scrape_lysted_sales(context)
+    except Exception as e:
+        print(f"[kartis] lysted sales scrape failed: {type(e).__name__}: {e}")
+
+
 def scrape_all():
     _auth_errors.clear()
     result = {
@@ -1399,33 +1434,8 @@ def scrape_all():
                 print(f"[kartis] viagogo CDP connect failed at {CDP_URL_VIAGOGO}: {type(e).__name__}: {e}")
                 viagogo_context = None
 
-        page = context.new_page()
-        try:
-            _ensure_logged_in(page)
-            _save_debug(page, "tickets")
-            result["lysted"] = _scrape_inventory(page)
-        except Exception as e:
-            _save_debug(page, "failure")
-            # Don't re-raise — a Lysted logout/timeout used to abort the whole
-            # batch, leaving Viagogo + CrowdVolt unscraped. Now we log it,
-            # let the auth_errors signal surface to the dashboard, and let the
-            # other sources still run.
-            print(f"[kartis] lysted inventory scrape failed: {type(e).__name__}: {e}")
-        finally:
-            try:
-                page.close()
-            except Exception:
-                pass
-
-        try:
-            result["lysted_purchases"] = _scrape_lysted_purchases(context)
-        except Exception as e:
-            print(f"[kartis] lysted purchases scrape failed: {type(e).__name__}: {e}")
-
-        try:
-            result["lysted_sales"] = _scrape_lysted_sales(context)
-        except Exception as e:
-            print(f"[kartis] lysted sales scrape failed: {type(e).__name__}: {e}")
+        if LYSTED_SERVER_SCRAPE:
+            _scrape_lysted_all(context, result)
 
         try:
             if viagogo_context is None:
