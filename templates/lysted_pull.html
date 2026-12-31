@@ -30,6 +30,7 @@
 {% include "_sidebar.html" %}
 <header><h1>Lysted Pull</h1></header>
 <main id="lysted-pull-page">
+  <p id="wait" class="bad" hidden></p>
   <h2>Last pull</h2>
   <div class="card">
   {% if last %}
@@ -51,10 +52,13 @@
 
   <h2>Use it</h2>
   <p>Click the <b>Kartis Lysted Pull</b> button in Chrome's toolbar, from any page. It opens Lysted in a tab, reads
-    your inventory, purchases and the last 90 days of sales, and ends back here with the result. If Lysted asks you to
+    your inventory, purchases and recent sales, and ends back here with the result. It goes slowly on purpose, so Lysted
+    doesn't limit your account, and it runs at most once an hour. It asks for 7 days of sales, or further back if your last pull was longer ago. If Lysted asks you to
     sign in or prove you're human, do that in the tab and it carries on. Keep the tab in front while it runs.</p>
 
   <h2>Install it (once per computer)</h2>
+  <p>Updating? Download it again, replace the files in your <code>kartis_lysted</code> folder, then press the reload
+    arrow on Kartis Lysted Pull in <code>chrome://extensions</code>. It should say version <b>{{ version }}</b>.</p>
   <p><a class="btn" href="/lysted-pull/extension.zip">Download the extension</a></p>
   <ol>
     <li>Unzip it somewhere it can stay.</li>
@@ -64,6 +68,13 @@
   </ol>
 </main>
 <script>
+  const next = Number((location.hash.match(/^#next=(\d+)$/) || [])[1]);
+  if (next > Date.now()) {
+    const el = document.getElementById("wait");
+    el.hidden = false;
+    el.textContent = "Not pulled: Lysted was read recently. The button works again at "
+      + new Date(next).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) + ".";
+  }
   const w = document.getElementById("when");
   if (w) w.textContent = new Date(w.dataset.at).toLocaleString();
 </script>

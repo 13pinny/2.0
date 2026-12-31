@@ -9,7 +9,20 @@
 
 const LYSTED = "https://app.lysted.com";
 const KARTIS_PAGE = "https://kartis.homes/lysted-pull";
-const SALES_DAYS = 90;            // the server only looks back 7
+
+// Load limits. Version 1.0 read 90 days of sales, opened every row's menu 50ms
+// apart and turned pages at once, and Lysted started restricting the account.
+// Keep these at or below what the server's scraper asks for.
+const SALES_DAYS = 7;             // same as the server...
+const SALES_DAYS_FIRST = 14;      // ...a bit more on the first pull
+const SALES_DAYS_MAX = 90;        // ...and enough to cover a gap between pulls
+const PAGE_PAUSE_MS = 5000;       // between table pages
+const PART_PAUSE_MS = 8000;       // between inventory, purchases and sales
+const MENU_PAUSE_MS = 1500;       // between opening two rows' ⋮ menus
+const MENUS_PER_PULL = 15;        // Kartis keeps links it has, so the rest can wait
+const MENU_RECHECK_DAYS = 7;      // a row that had no StubHub link
+const GAP_MS = 60 * 60 * 1000;            // the server's own pace: hourly
+const REFUSED_GAP_MS = 6 * 60 * 60 * 1000; // Lysted answered 403 / 429
 const SALES_PER_PAGE = 500;
 const WAIT_FOR_PERSON_MS = 4 * 60 * 1000;   // sign-in or a Cloudflare check
 const MAX_PAGES = 60;
@@ -57,26 +70,31 @@ function pageState(path) {
   };
 }
 
-async function pageReadInventory() {
+// menus = {seen: [row keys whose link is known or was checked], limit, pause}
+async function pageReadInventory(menus) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const text = (el) => (el ? (el.innerText || "").trim() : null);
   const SH = 'a[href*="stubhub.com"]';
-  const out = [];
+  const out = [], opened = [];
   for (const tr of document.querySelectorAll("table.b-table tbody tr")) {
     const name = text(tr.querySelector("span.smart-title"));
     if (!name) continue;
     const secondary = tr.querySelector("td[aria-colindex='1'] div.secondary");
     // The StubHub link sits in the row's ⋮ menu, which is only built once open.
     let link = tr.querySelector(SH);
-    if (!link) {
+    const key = name + "|" + text(secondary);
+    if (!link && !menus.seen.includes(key) && opened.length < menus.limit) {
       const toggle = tr.querySelector("td:last-child button.dropdown-toggle")
         || tr.querySelector("button.dropdown-toggle") || tr.querySelector('button[aria-haspopup="menu"]');
       if (toggle) {
+        if (opened.length) await sleep(menus.pause);
+        opened.push({ key, link: false });
         toggle.click();
         for (let i = 0; i < 6 && !link; i++) {
           await sleep(50);
           link = tr.querySelector(SH) || document.querySelector(".dropdown-menu.show " + SH);
         }
+        opened[opened.length - 1].link = !!link;
         if (toggle.getAttribute("aria-expanded") === "true") toggle.click();
       }
     }
@@ -89,13 +107,14 @@ async function pageReadInventory() {
       stubhub_url: link ? link.href : null,
     });
   }
-  return out;
+  return { rows: out, opened };
 }
 
 function pageReadPurchases() {
-  return [...document.querySelectorAll("table.b-table tbody tr[role='row']")]
+  const rows = [...document.querySelectorAll("table.b-table tbody tr[role='row']")]
     .map((tr) => [...tr.querySelectorAll("td")].map((td) => (td.innerText || "").trim()))
     .filter((cells) => cells.length >= 5);
+  return { rows };
 }
 
 function pageNext() {
@@ -123,15 +142,20 @@ async function pageReadSales(since, perPage) {
   } catch (e) { /* keep the default */ }
   const url = `${base}/api/sales?search=saledate.min:${since}&dateOffset=240&perPage=${perPage}&force=true`;
   let error = "no answer";
+  // The second try is only for a call the browser itself blocked. Any answer
+  // from Lysted, good or bad, is final: never ask again.
   for (const credentials of ["same-origin", "include"]) {
     try {
       const r = await fetch(url, { credentials, headers: {
         Authorization: "Bearer " + auth.token, accept: "application/json, text/plain, */*" } });
-      if (!r.ok) { error = "HTTP " + r.status; continue; }
+      if (r.status === 403 || r.status === 429) {
+        return { refused: true, error: `Lysted refused the request (HTTP ${r.status})` };
+      }
+      if (!r.ok) return { error: "HTTP " + r.status };
       const d = await r.json();
       const rows = d.rows || d.data;
       if (Array.isArray(rows)) return { rows };
-      error = "unexpected answer";
+      return { error: "unexpected answer" };
     } catch (e) { error = String((e && e.message) || e); }
   }
   return { error };
@@ -163,7 +187,7 @@ async function note(tabId, msg, bad) {
 async function openLysted(tabId, path, label) {
   await chrome.tabs.update(tabId, { url: LYSTED + path });
   const start = Date.now();
-  let last = null, movedAt = start, readySince = 0;
+  let last = null, movedAt = start, readySince = 0, moves = 0;
   while (Date.now() - start < WAIT_FOR_PERSON_MS) {
     await sleep(700);
     const tab = await getTab(tabId);
@@ -180,7 +204,8 @@ async function openLysted(tabId, path, label) {
     last = null;
     const waited = Date.now() - start;
     // Signed in again but dropped on another page: go back to ours.
-    if (s && s.app && s.signedIn && !s.onPath && tab.status === "complete" && Date.now() - movedAt > 8000) {
+    if (s && s.app && s.signedIn && !s.onPath && tab.status === "complete" && Date.now() - movedAt > 8000 && moves < 2) {
+      moves++;
       movedAt = Date.now();
       await chrome.tabs.update(tabId, { url: LYSTED + path });
       continue;
@@ -201,9 +226,10 @@ async function readTable(tabId, path, label, reader) {
   chrome.action.setBadgeText({ text: "…" });
   const rows = [];
   for (let n = 1; ; n++) {
-    rows.push(...((await inTab(tabId, reader)) || []));
+    rows.push(...(await reader()));
     await note(tabId, `Kartis: ${label}, ${rows.length} rows read…`);
     if (n >= MAX_PAGES) return { rows, error: `stopped after ${MAX_PAGES} pages` };
+    await sleep(PAGE_PAUSE_MS);
     const before = (await inTab(tabId, pageState, path)).sig;
     if (!(await inTab(tabId, pageNext))) return { rows, error: null };
     let last = before, turned = false;
@@ -222,15 +248,42 @@ function daysAgo(n) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
+// Days of sales to ask for: the server's 7, or back to the last good pull.
+async function salesDays() {
+  const { salesAt } = await chrome.storage.local.get("salesAt");
+  if (!salesAt) return SALES_DAYS_FIRST;
+  const gap = Math.ceil((Date.now() - salesAt) / 86400000) + 2;
+  return Math.min(SALES_DAYS_MAX, Math.max(SALES_DAYS, gap));
+}
+
 async function readSales(tabId) {
   await note(tabId, "Kartis: reading Lysted sales…");
-  const all = await inTab(tabId, pageReadSales, daysAgo(SALES_DAYS), SALES_PER_PAGE);
+  const days = await salesDays();
+  const all = await inTab(tabId, pageReadSales, daysAgo(days), SALES_PER_PAGE);
+  if (all && all.refused) await chrome.storage.local.set({ nextAt: Date.now() + REFUSED_GAP_MS });
   if (!all || all.error) return { rows: null, error: (all && all.error) || "no answer" };
-  if (all.rows.length < SALES_PER_PAGE) return { rows: all.rows, error: null };
-  // Full page: the list may be cut, so make sure the newest sales are in it.
-  const recent = await inTab(tabId, pageReadSales, daysAgo(14), SALES_PER_PAGE);
-  return { rows: all.rows.concat((recent && recent.rows) || []),
-           error: `more than ${SALES_PER_PAGE} sales in ${SALES_DAYS} days, so some older ones may be missing` };
+  return { rows: all.rows, error: all.rows.length < SALES_PER_PAGE ? null
+    : `more than ${SALES_PER_PAGE} sales in ${days} days, so some may be missing` };
+}
+
+// Inventory rows, opening at most MENUS_PER_PULL menus over the whole pull and
+// only for shows whose StubHub link hasn't been looked up yet.
+function inventoryReader(tabId) {
+  let left = MENUS_PER_PULL;
+  return async () => {
+    const { links = {} } = await chrome.storage.local.get("links");
+    const now = Date.now();
+    for (const k of Object.keys(links)) {
+      // Forget old entries, so past shows don't pile up.
+      if (now - links[k].at > (links[k].link ? 180 : MENU_RECHECK_DAYS) * 86400000) delete links[k];
+    }
+    const r = await inTab(tabId, pageReadInventory,
+      { seen: Object.keys(links), limit: left, pause: MENU_PAUSE_MS });
+    for (const o of r.opened) links[o.key] = { at: now, link: o.link };
+    left -= r.opened.length;
+    await chrome.storage.local.set({ links });
+    return r.rows;
+  };
 }
 
 async function openKartis(tabId) {
@@ -259,15 +312,21 @@ async function run(from) {
     }
   };
   try {
-    await step("inventory", () => readTable(tab.id, "/tickets", "inventory", pageReadInventory));
+    await step("inventory", () => readTable(tab.id, "/tickets", "inventory", inventoryReader(tab.id)));
     // Inventory never loading means Lysted is not reachable at all; don't make
     // the person sit through the same wait again for purchases.
     if (payload.inventory === null) throw new Error(payload.errors.inventory);
-    await step("purchases", () => readTable(tab.id, "/purchases", "purchases", pageReadPurchases));
+    // From here on Lysted has been read, so the hourly gap starts.
+    await chrome.storage.local.set({ nextAt: Date.now() + GAP_MS });
+    await sleep(PART_PAUSE_MS);
+    await step("purchases", () => readTable(tab.id, "/purchases", "purchases",
+      async () => (await inTab(tab.id, pageReadPurchases)).rows));
+    await sleep(PART_PAUSE_MS);
     await step("sales", () => readSales(tab.id));
     await openKartis(tab.id);
     const sent = await inTab(tab.id, pagePost, payload);
     if (!sent || sent.error) throw new Error("Kartis did not take it: " + ((sent && sent.error) || "no answer"));
+    if (payload.sales && !payload.errors.sales) await chrome.storage.local.set({ salesAt: Date.now() });
     await chrome.tabs.reload(tab.id);              // the page shows what landed
     const partial = Object.keys(payload.errors).length > 0;
     chrome.action.setBadgeBackgroundColor({ color: partial ? "#b45309" : "#059669" });
@@ -285,6 +344,12 @@ async function run(from) {
 chrome.action.onClicked.addListener(async (from) => {
   if (running) return;
   running = true;
+  const { nextAt } = await chrome.storage.local.get("nextAt");
+  if (nextAt > Date.now()) {
+    running = false;
+    await chrome.tabs.create({ url: `${KARTIS_PAGE}#next=${nextAt}`, index: from.index + 1 });
+    return;
+  }
   chrome.action.setBadgeBackgroundColor({ color: "#2563eb" });
   chrome.action.setBadgeText({ text: "…" });
   // Chrome stops an idle worker after 30s, which a long page read can exceed.
